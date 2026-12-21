@@ -1,0 +1,102 @@
+# Conector de Escritos del PJN para Claude
+
+Conector MCP para el **Sistema de Escritos Web del Poder Judicial de la Nación**
+(escritos.pjn.gov.ar), la misma app que se abre desde el portal PJN → "Escritos".
+
+Permite que Claude:
+
+- **Vea tu bandeja de escritos** y su estado: presentados y *pendientes de despacho*
+  ("En dependencia"), ya *gestionados/despachados*, borradores y archivados.
+- **Presente escritos en PDF** que le pases, en dos pasos y **siempre con tu permiso previo**.
+
+## Herramientas
+
+| Herramienta | Qué hace | ¿Modifica algo? |
+|---|---|---|
+| `consultar_escritos` | Lista la bandeja con estado, expediente, dependencia y fechas. Filtros por estado, fechas, expediente. | No |
+| `ver_escrito` | Detalle de un escrito. | No |
+| `descargar_escrito_pdf` | Baja el PDF de un escrito. | No |
+| `buscar_expediente` | Busca por cámara/número/año y da el id interno. | No |
+| `opciones_presentacion` | Juzgados o salas destinatarios, tipos de escrito, escritos ya en bandeja. | No |
+| `crear_borrador` | Sube los PDF y guarda el escrito como **borrador** (no se presenta). Devuelve un resumen y una frase de confirmación. | Crea un borrador (se puede borrar) |
+| `presentar_borrador` | **Presenta** el borrador en el juzgado. Irreversible. Exige la frase de confirmación y las palabras con que autorizaste. | **Sí, presenta** |
+| `borrar_borrador` | Borra un borrador no presentado. | Borra un borrador |
+| `estado_conexion` | Prueba el login y muestra tus permisos (firma, autorizados). | No |
+
+### Cómo se protege la presentación
+
+1. `crear_borrador` nunca presenta: guarda en "Mis borradores", donde también lo podés revisar en el portal.
+2. Claude te muestra expediente, destino, tipo y archivos y te pregunta si lo presenta.
+3. Solo con tu "sí" llama a `presentar_borrador`, que además exige la frase de confirmación
+   (calculada por el servidor para ese borrador) y registra tus palabras de autorización.
+
+## Instalación
+
+Claude.ai solo acepta conectores personalizados que estén en internet por HTTPS, así que el conector
+tiene que correr en un servidor (igual que DONNA). Necesitás:
+
+- `PJN_USUARIO`: tu CUIT/CUIL del portal.
+- `PJN_PASSWORD`: tu contraseña del portal. Se carga **solo en el servidor**, nunca en el chat.
+- `MCP_SECRET`: una clave larga aleatoria (`openssl rand -hex 24`). Forma parte de la URL y es lo
+  que impide que otro use el conector: no la compartas.
+
+### Opción A: Render / Railway / Fly.io (Docker)
+
+1. Subí esta carpeta a un repositorio privado de GitHub.
+2. Creá un servicio web desde el repositorio (usa el `Dockerfile`).
+3. Cargá las tres variables de entorno.
+4. Cuando esté en línea, la URL del conector es `https://<tu-servicio>/mcp/<MCP_SECRET>`.
+
+> Si el PJN bloqueara IPs de fuera de Argentina, elegí un servidor con salida desde Argentina
+> (por ejemplo un VPS local) o la opción C.
+
+### Opción B: cualquier servidor con Node 20+
+
+```bash
+npm ci --omit=dev
+PJN_USUARIO=... PJN_PASSWORD=... MCP_SECRET=... PORT=8787 npm start
+```
+
+Ponelo detrás de HTTPS (Caddy, nginx, Cloudflare Tunnel).
+
+### Opción C: en tu Mac, con Claude Desktop (sin servidor)
+
+En `~/Library/Application Support/Claude/claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "escritos-pjn": {
+      "command": "node",
+      "args": ["/ruta/a/conector-escritos-pjn/src/server.js", "--stdio"],
+      "env": { "PJN_USUARIO": "20XXXXXXXX9", "PJN_PASSWORD": "..." }
+    }
+  }
+}
+```
+
+En este modo el conector solo funciona en los chats de Claude Desktop de esa Mac.
+
+### Agregarlo en Claude
+
+Configuración → Conectores → **Agregar conector personalizado** → nombre "Escritos PJN" y la URL
+`https://<tu-servicio>/mcp/<MCP_SECRET>`. Sin OAuth.
+
+Primera prueba: pedile a Claude "usá estado_conexion del conector de escritos".
+
+## Cómo funciona por dentro
+
+- Inicia sesión en el SSO del PJN (Keycloak, realm `pjn`, cliente `pjn-escritos`) con el mismo flujo
+  que la página web (código de autorización + PKCE) y renueva el token solo.
+- Usa la API REST de la app: `/api/escritos`, `/api/expedientes`, `/api/destinatarios/{id}`,
+  `/api/tipos-escrito`, `/api/adjuntos`, `/api/escritos/ingresar` (borrador) y
+  `/api/escritos/enviarBorrador` (presentación).
+- Límites de la app: PDF hasta 20 MB por archivo, descripción hasta 180 caracteres.
+
+## Limitaciones conocidas
+
+- Dependencias que exigen "voces" en los adjuntos: no soportadas todavía (el conector avisa).
+- Envío a un autorizador: no incluido.
+- Si el PJN pide cambiar la contraseña o aceptar algo al ingresar, el login automático falla
+  hasta que entres una vez a mano.
+- Si el PJN cambia su API, el conector puede necesitar ajustes.
