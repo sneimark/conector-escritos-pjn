@@ -18,10 +18,20 @@ Permite que Claude:
 | `descargar_escrito_pdf` | Baja el PDF de un escrito. | No |
 | `buscar_expediente` | Busca por cámara/número/año y da el id interno. | No |
 | `opciones_presentacion` | Juzgados o salas destinatarios, tipos de escrito, escritos ya en bandeja. | No |
+| `preparar_subida` | Da un enlace de un solo uso (2 h) para que subas el PDF desde tu computadora, sin pasarlo por el chat. | Guarda el PDF temporalmente |
+| `estado_subida` | Indica si ya subiste el PDF de ese enlace. | No |
 | `crear_borrador` | Sube los PDF y guarda el escrito como **borrador** (no se presenta). Devuelve un resumen y una frase de confirmación. | Crea un borrador (se puede borrar) |
 | `presentar_borrador` | **Presenta** el borrador en el juzgado. Irreversible. Exige la frase de confirmación y las palabras con que autorizaste. | **Sí, presenta** |
 | `borrar_borrador` | Borra un borrador no presentado. | Borra un borrador |
 | `estado_conexion` | Prueba el login y muestra tus permisos (firma, autorizados). | No |
+
+### Cómo se pasan los PDF
+
+Lo recomendado es `preparar_subida`: Claude te da un enlace, lo abrís, elegís el PDF y tocás "Subir".
+El archivo queda en la memoria del servidor (no en disco) hasta que Claude crea el borrador, y ahí se
+borra. Si no se usa, se borra solo a las 2 horas. Con el plan gratuito de Render, si el servicio se
+duerme entre la subida y el borrador, hay que volver a subirlo. `crear_borrador` también acepta una
+URL https pública del PDF, o base64 para archivos muy chicos.
 
 ### Cómo se protege la presentación
 

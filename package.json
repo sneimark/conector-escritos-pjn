@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node src/server.js",
     "stdio": "node src/server.js --stdio",
-    "check": "node --check src/server.js && node --check src/pjn.js && node --check src/tools.js"
+    "check": "node --check src/server.js && node --check src/pjn.js && node --check src/tools.js && node --check src/uploads.js"
   },
   "engines": { "node": ">=20" },
   "dependencies": {

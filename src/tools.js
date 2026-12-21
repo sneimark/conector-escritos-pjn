@@ -19,6 +19,7 @@ import {
   MAX_PDF_BYTES,
   PjnError,
 } from "./pjn.js";
+import { crearSubida, estadoSubida, obtenerArchivo, borrarSubida } from "./uploads.js";
 
 const fecha = (s) =>
   s
@@ -65,9 +66,17 @@ const wrap = (fn) => async (args) => {
   }
 };
 
-async function leerPdf({ pdf_base64, pdf_url }) {
+async function leerPdf({ archivo_id, pdf_base64, pdf_url }) {
   let buf;
-  if (pdf_base64) {
+  if (archivo_id) {
+    const a = obtenerArchivo(archivo_id);
+    if (!a) {
+      throw new PjnError(
+        `No hay ningún PDF subido con archivo_id ${archivo_id}. Puede que el usuario todavía no lo haya subido, que el enlace haya vencido o que el servidor se haya reiniciado. Usá preparar_subida para generar otro enlace.`,
+      );
+    }
+    buf = a.buffer;
+  } else if (pdf_base64) {
     buf = Buffer.from(pdf_base64.replace(/^data:application\/pdf;base64,/, ""), "base64");
   } else if (pdf_url) {
     const u = new URL(pdf_url);
@@ -76,7 +85,7 @@ async function leerPdf({ pdf_base64, pdf_url }) {
     if (!res.ok) throw new PjnError(`No se pudo descargar el PDF (${res.status}).`);
     buf = Buffer.from(await res.arrayBuffer());
   } else {
-    throw new PjnError("Cada adjunto necesita pdf_base64 o pdf_url.");
+    throw new PjnError("Cada adjunto necesita archivo_id (de preparar_subida), pdf_url o pdf_base64.");
   }
   if (buf.subarray(0, 5).toString() !== "%PDF-") throw new PjnError("El archivo no es un PDF válido.");
   if (buf.length > MAX_PDF_BYTES) {
@@ -94,7 +103,7 @@ function codigoConfirmacion(id) {
   return `PRESENTAR ${id} ${h}`;
 }
 
-export function buildServer(pjn) {
+export function buildServer(pjn, { baseUrl = null } = {}) {
   const server = new McpServer(
     { name: "escritos-pjn", version: "0.1.0" },
     {
@@ -103,7 +112,8 @@ export function buildServer(pjn) {
         "Permite ver la bandeja de escritos (pendientes de despacho o ya gestionados) y presentar escritos en PDF. " +
         "REGLA OBLIGATORIA: nunca presentes un escrito sin el permiso previo y explícito del usuario en el chat, " +
         "dado después de mostrarle expediente, dependencia, tipo, descripción y archivos. " +
-        "Para presentar: buscar_expediente → opciones_presentacion → crear_borrador → pedir permiso → presentar_borrador.",
+        "Para presentar: buscar_expediente → opciones_presentacion → preparar_subida (el usuario sube el PDF por el enlace) → " +
+        "crear_borrador con archivo_id → pedir permiso → presentar_borrador. No copies PDFs en base64 a mano.",
     },
   );
 
@@ -258,6 +268,49 @@ export function buildServer(pjn) {
     }),
   );
 
+  if (baseUrl) {
+    server.registerTool(
+      "preparar_subida",
+      {
+        title: "Preparar subida de un PDF",
+        description:
+          "Genera un enlace de un solo uso (vence en 2 horas) para que el usuario suba un PDF desde su computadora, " +
+          "sin pasarlo por el chat. Devuelve el enlace y un archivo_id. Mostrale el enlace al usuario; cuando diga que lo subió, " +
+          "verificá con estado_subida y usá el archivo_id en crear_borrador. También acepta un POST binario " +
+          "(Content-Type: application/pdf, cabecera X-Filename opcional) al mismo enlace. Llamala una vez por cada PDF.",
+        inputSchema: {
+          nota: z.string().max(200).optional().describe("Texto que verá el usuario en la página, ej. 'Escrito para CIV 12345/2024'."),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false },
+      },
+      wrap(async ({ nota }) => {
+        const id = crearSubida(nota || "");
+        return ok({
+          archivo_id: id,
+          enlace_subida: `${baseUrl}/subir/${id}`,
+          vence_en: "2 horas",
+          instrucciones_para_el_usuario: "Abrí el enlace, elegí el PDF y tocá Subir. Después avisame en el chat.",
+          subida_binaria: `curl --data-binary @archivo.pdf -H 'Content-Type: application/pdf' ${baseUrl}/subir/${id}`,
+        });
+      }),
+    );
+
+    server.registerTool(
+      "estado_subida",
+      {
+        title: "Ver si un PDF ya se subió",
+        description: "Indica si el usuario ya subió el PDF del archivo_id que devolvió preparar_subida.",
+        inputSchema: { archivo_id: z.string() },
+        annotations: { readOnlyHint: true },
+      },
+      wrap(async ({ archivo_id }) => {
+        const st = estadoSubida(archivo_id);
+        if (st) delete st.nota;
+        return ok(st ?? { subido: false, aviso: "El enlace venció o no existe. Generá otro con preparar_subida." });
+      }),
+    );
+  }
+
   server.registerTool(
     "crear_borrador",
     {
@@ -266,7 +319,7 @@ export function buildServer(pjn) {
         "Sube uno o más PDF y guarda el escrito como BORRADOR en 'Mis borradores' del Sistema de Escritos. " +
         "NO lo presenta en el juzgado. Devuelve el id del borrador, un resumen y una frase de confirmación. " +
         "Después mostrale el resumen al usuario y pedile permiso explícito antes de llamar a presentar_borrador. " +
-        "Cada PDF: máx. 20 MB; si un documento supera 5 MB conviene dividirlo. Usá pdf_base64 (preferido) o pdf_url https.",
+        "Cada PDF: máx. 20 MB. Forma recomendada: archivo_id de preparar_subida. También acepta pdf_url https o, para archivos chicos, pdf_base64.",
       inputSchema: {
         idExpediente: z.number().int(),
         idOficinaDestino: z.number().int().describe("De opciones_presentacion.destinatarios."),
@@ -277,6 +330,7 @@ export function buildServer(pjn) {
             z.object({
               descripcion: z.string().min(1).max(MAX_DESCRIPCION).describe("Descripción clara del contenido."),
               nombre_archivo: z.string().optional(),
+              archivo_id: z.string().optional().describe("Id devuelto por preparar_subida, una vez que el usuario subió el PDF."),
               pdf_base64: z.string().optional(),
               pdf_url: z.string().url().optional(),
             }),
@@ -302,7 +356,7 @@ export function buildServer(pjn) {
       const archivos = [];
       for (const [orden, adj] of a.adjuntos.entries()) {
         const buf = await leerPdf(adj);
-        const nombre = adj.nombre_archivo || `adjunto-${orden + 1}.pdf`;
+        const nombre = adj.nombre_archivo || (adj.archivo_id && obtenerArchivo(adj.archivo_id)?.nombre) || `adjunto-${orden + 1}.pdf`;
         const clave = await pjn.subirAdjunto(buf, nombre);
         adjuntosDTO.push({ key: clave, orden, descripcion: adj.descripcion, voces: [] });
         archivos.push({ orden: orden + 1, descripcion: adj.descripcion, archivo: nombre, kb: Math.round(buf.length / 1024) });
@@ -317,6 +371,7 @@ export function buildServer(pjn) {
         tipo: a.tipo,
         idTipoEscritoElectronico: a.idTipoEscritoElectronico,
       });
+      for (const adj of a.adjuntos) if (adj.archivo_id) borrarSubida(adj.archivo_id);
 
       // Buscar el borrador recién creado.
       const hoy = new Date().toISOString().slice(0, 10);

@@ -14,11 +14,12 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { PjnClient } from "./pjn.js";
 import { buildServer } from "./tools.js";
+import { guardarArchivo, paginaSubida, estadoSubida } from "./uploads.js";
 
 const pjn = new PjnClient({ usuario: process.env.PJN_USUARIO, password: process.env.PJN_PASSWORD });
 
 if (process.argv.includes("--stdio")) {
-  const server = buildServer(pjn);
+  const server = buildServer(pjn, { baseUrl: null });
   await server.connect(new StdioServerTransport());
 } else {
   const secret = process.env.MCP_SECRET;
@@ -34,13 +35,38 @@ if (process.argv.includes("--stdio")) {
 
   const app = express();
   app.disable("x-powered-by");
+  app.set("trust proxy", true);
+
+  const baseUrlDe = (req) =>
+    (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || `${req.protocol}://${req.get("host")}`).replace(/\/$/, "");
+
+  // Subida de PDFs con enlace de un solo uso (lo genera la herramienta preparar_subida).
+  app.get("/subir/:id", (req, res) => {
+    const st = estadoSubida(req.params.id);
+    if (!st) return res.status(404).type("text").send("El enlace venció o no existe. Pedile a Claude uno nuevo.");
+    res.set("Cache-Control", "no-store").set("Referrer-Policy", "no-referrer").type("html").send(paginaSubida(req.params.id, st.subido ? "Este enlace ya se usó." : st.nota));
+  });
+  app.post("/subir/:id", express.raw({ type: () => true, limit: "21mb" }), (req, res) => {
+    let nombre = req.get("x-filename") || "escrito.pdf";
+    try {
+      nombre = decodeURIComponent(nombre);
+    } catch {}
+    const r = guardarArchivo(req.params.id, Buffer.isBuffer(req.body) ? req.body : null, nombre);
+    if (r.error) return res.status(r.status).json({ error: r.error });
+    res.json(r);
+  });
+  app.use((err, req, res, next) => {
+    if (err?.type === "entity.too.large") return res.status(413).json({ error: "El archivo supera el máximo permitido." });
+    next(err);
+  });
+
   app.use(express.json({ limit: "60mb" }));
 
   app.get("/", (_req, res) => res.type("text").send("conector-escritos-pjn OK"));
 
   app.post("/mcp/:secret", async (req, res) => {
     if (!secretOk(req.params.secret)) return res.status(404).end();
-    const server = buildServer(pjn);
+    const server = buildServer(pjn, { baseUrl: baseUrlDe(req) });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on("close", () => {
       transport.close();
