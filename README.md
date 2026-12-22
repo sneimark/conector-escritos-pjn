@@ -18,7 +18,7 @@ Permite que Claude:
 | `ver_escrito` | Detalle de un escrito. | No |
 | `descargar_escrito_pdf` | Baja el PDF de un escrito. | No |
 | `buscar_expediente` | Busca por cámara/número/año y da el id interno. | No |
-| `opciones_presentacion` | Juzgados o salas destinatarios, tipos de escrito, escritos ya en bandeja. | No |
+| `opciones_presentacion` | Juzgado o sala destinatario del expediente y escritos ya en bandeja. | No |
 | `preparar_subida` | Da un enlace de un solo uso (2 h) para que subas el PDF desde tu computadora, sin pasarlo por el chat. | Guarda el PDF temporalmente |
 | `estado_subida` | Indica si ya subiste el PDF de ese enlace. | No |
 | `crear_borrador` | Sube los PDF y guarda el escrito como **borrador** en "Mis borradores". No lo presenta. | Crea un borrador (se puede borrar) |
@@ -90,7 +90,7 @@ En este modo el conector solo funciona en los chats de Claude Desktop de esa Mac
 
 ### Agregarlo en Claude
 
-Configuración → Conectores → **Agregar conector personalizado** → nombre "Escritos PJN" y la URL
+Configuración → Conectores → **Agregar conector personalizado** → nombre "PJN Escritos" y la URL
 `https://<tu-servicio>/mcp/<MCP_SECRET>`. Sin OAuth.
 
 Primera prueba: pedile a Claude "usá estado_conexion del conector de escritos".

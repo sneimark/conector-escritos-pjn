@@ -309,7 +309,7 @@ export function buildServer(pjn, { baseUrl = null } = {}) {
       inputSchema: {
         idExpediente: z.number().int(),
         idOficinaDestino: z.number().int().describe("De opciones_presentacion.destinatarios."),
-        tipo: z.string().describe("Código del tipo de escrito, ej. 'E' (Escrito) o 'M' (Mero trámite)."),
+        tipo: z.string().optional().describe("Código de tipo de escrito del PJN. Por defecto 'E' (Escrito); casi nunca hace falta cambiarlo."),
         idTipoEscritoElectronico: z.number().int().optional(),
         adjuntos: z
           .array(
@@ -335,6 +335,7 @@ export function buildServer(pjn, { baseUrl = null } = {}) {
         throw new PjnError("Esta dependencia exige 'voces' para los adjuntos; este conector todavía no las soporta. Cargalo desde el portal.");
       }
       const tipos = (await pjn.tiposEscrito(a.idExpediente, d.id))?.tipos || [];
+      a.tipo = a.tipo || "E";
       const tipo = tipos.find((t) => t.codigoEscrito === a.tipo);
       if (!tipo) throw new PjnError(`Tipo "${a.tipo}" no válido. Opciones: ${tipos.map((t) => `${t.codigoEscrito}=${t.descripcion}`).join(", ")}`);
 
