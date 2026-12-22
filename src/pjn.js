@@ -232,6 +232,10 @@ export class PjnClient {
   // ---------- API ----------
 
   async request(method, path, { query, json, form, raw } = {}, retry = true) {
+    // Defensa extra: este conector nunca presenta ni envía escritos.
+    if (/\/escritos\/(enviarBorrador|enviarToAutorizador)\b/.test(path)) {
+      throw new PjnError("Este conector no puede presentar escritos. Presentalo desde el Sistema de Escritos del PJN.");
+    }
     const url = new URL(API_BASE + path);
     if (query) {
       for (const [k, v] of Object.entries(query)) {
@@ -346,16 +350,15 @@ export class PjnClient {
     return r.clave;
   }
 
-  /** Guarda un BORRADOR (no lo presenta): envioATribunal=false, envioAutorizador=false. */
+  /**
+   * Guarda un BORRADOR. Nunca presenta: envioATribunal y envioAutorizador van
+   * siempre en false y no se pueden cambiar desde afuera.
+   */
   guardarBorrador(datos) {
+    const { envioATribunal, envioAutorizador, cuilAutorizador, ...resto } = datos;
     return this.request("POST", "/escritos/ingresar", {
-      json: { ...datos, envioATribunal: false, envioAutorizador: false },
+      json: { ...resto, envioATribunal: false, envioAutorizador: false },
     });
-  }
-
-  /** Presenta en el juzgado borradores ya guardados. IRREVERSIBLE. */
-  enviarBorradores(ids) {
-    return this.request("POST", "/escritos/enviarBorrador", { json: ids });
   }
 
   borrarBorradores(ids) {

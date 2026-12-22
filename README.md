@@ -7,7 +7,8 @@ Permite que Claude:
 
 - **Vea tu bandeja de escritos** y su estado: presentados y *pendientes de despacho*
   ("En dependencia"), ya *gestionados/despachados*, borradores y archivados.
-- **Presente escritos en PDF** que le pases, en dos pasos y **siempre con tu permiso previo**.
+- **Deje cargados como borrador** los escritos en PDF que le pases. **El conector no puede presentar
+  escritos**: la presentación la hacés siempre vos desde el Sistema de Escritos.
 
 ## Herramientas
 
@@ -20,8 +21,7 @@ Permite que Claude:
 | `opciones_presentacion` | Juzgados o salas destinatarios, tipos de escrito, escritos ya en bandeja. | No |
 | `preparar_subida` | Da un enlace de un solo uso (2 h) para que subas el PDF desde tu computadora, sin pasarlo por el chat. | Guarda el PDF temporalmente |
 | `estado_subida` | Indica si ya subiste el PDF de ese enlace. | No |
-| `crear_borrador` | Sube los PDF y guarda el escrito como **borrador** (no se presenta). Devuelve un resumen y una frase de confirmación. | Crea un borrador (se puede borrar) |
-| `presentar_borrador` | **Presenta** el borrador en el juzgado. Irreversible. Exige la frase de confirmación y las palabras con que autorizaste. | **Sí, presenta** |
+| `crear_borrador` | Sube los PDF y guarda el escrito como **borrador** en "Mis borradores". No lo presenta. | Crea un borrador (se puede borrar) |
 | `borrar_borrador` | Borra un borrador no presentado. | Borra un borrador |
 | `estado_conexion` | Prueba el login y muestra tus permisos (firma, autorizados). | No |
 
@@ -33,12 +33,13 @@ borra. Si no se usa, se borra solo a las 2 horas. Con el plan gratuito de Render
 duerme entre la subida y el borrador, hay que volver a subirlo. `crear_borrador` también acepta una
 URL https pública del PDF, o base64 para archivos muy chicos.
 
-### Cómo se protege la presentación
+### El conector no presenta escritos
 
-1. `crear_borrador` nunca presenta: guarda en "Mis borradores", donde también lo podés revisar en el portal.
-2. Claude te muestra expediente, destino, tipo y archivos y te pregunta si lo presenta.
-3. Solo con tu "sí" llama a `presentar_borrador`, que además exige la frase de confirmación
-   (calculada por el servidor para ese borrador) y registra tus palabras de autorización.
+1. `crear_borrador` guarda el escrito en "Mis borradores" y te muestra expediente, destino, tipo y archivos.
+2. Vos entrás a escritos.pjn.gov.ar → "Mis borradores", lo revisás y lo presentás.
+
+No hay ninguna herramienta para presentar, y el código rechaza cualquier pedido a los endpoints de
+envío del PJN (`/escritos/enviarBorrador` y `/escritos/enviarToAutorizador`).
 
 ## Instalación
 
@@ -99,8 +100,7 @@ Primera prueba: pedile a Claude "usá estado_conexion del conector de escritos".
 - Inicia sesión en el SSO del PJN (Keycloak, realm `pjn`, cliente `pjn-escritos`) con el mismo flujo
   que la página web (código de autorización + PKCE) y renueva el token solo.
 - Usa la API REST de la app: `/api/escritos`, `/api/expedientes`, `/api/destinatarios/{id}`,
-  `/api/tipos-escrito`, `/api/adjuntos`, `/api/escritos/ingresar` (borrador) y
-  `/api/escritos/enviarBorrador` (presentación).
+  `/api/tipos-escrito`, `/api/adjuntos` y `/api/escritos/ingresar` (solo como borrador).
 - Límites de la app: PDF hasta 20 MB por archivo, descripción hasta 180 caracteres.
 
 ## Limitaciones conocidas

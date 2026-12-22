@@ -79,7 +79,7 @@ small{color:#57606a}
 </style></head><body>
 <h1>Subir escrito PDF</h1>
 ${nota ? `<p>${esc(nota)}</p>` : ""}
-<p>Elegí el PDF. Queda guardado de forma temporal para que Claude lo cargue como <b>borrador</b> en el Sistema de Escritos del PJN. No se presenta nada sin tu ok.</p>
+<p>Elegí el PDF. Queda guardado de forma temporal para que Claude lo cargue como <b>borrador</b> en el Sistema de Escritos del PJN. Claude no puede presentarlo: después lo revisás y lo presentás vos desde "Mis borradores".</p>
 <div class="box"><input type="file" id="f" accept="application/pdf,.pdf"><br><br>
 <button id="b">Subir</button></div>
 <div id="msg"></div>

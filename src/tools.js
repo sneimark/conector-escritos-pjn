@@ -1,14 +1,10 @@
 // Herramientas MCP del conector de Escritos del PJN.
 //
-// Regla de seguridad: presentar un escrito es irreversible. Por eso el
-// conector separa la carga en dos pasos:
-//   1. crear_borrador: sube los PDF y guarda el escrito como BORRADOR (no se
-//      presenta; se puede revisar en el portal y borrar).
-//   2. presentar_borrador: lo envía al juzgado. Solo se ejecuta con la frase
-//      de confirmación exacta que devuelve crear_borrador, y la herramienta
-//      le indica al modelo que no la use sin el permiso explícito del usuario.
+// Regla de diseño (pedido de Sebastián, 22/12/2026): el conector NO puede
+// presentar escritos. Solo los deja como BORRADOR en "Mis borradores"; la
+// presentación la hace el abogado entrando al Sistema de Escritos. Por eso
+// no hay ninguna herramienta ni código que llame a /escritos/enviarBorrador.
 
-import crypto from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
@@ -94,26 +90,16 @@ async function leerPdf({ archivo_id, pdf_base64, pdf_url }) {
   return buf;
 }
 
-// Frase de confirmación para presentar: depende del id del borrador y de un
-// secreto del servidor, así solo la conoce quien vio el resumen de crear_borrador.
-const SECRETO = process.env.CONFIRM_SECRET || process.env.MCP_SECRET || crypto.randomBytes(32).toString("hex");
-
-function codigoConfirmacion(id) {
-  const h = crypto.createHmac("sha256", SECRETO).update(`borrador:${id}`).digest("hex").slice(0, 6).toUpperCase();
-  return `PRESENTAR ${id} ${h}`;
-}
-
 export function buildServer(pjn, { baseUrl = null } = {}) {
   const server = new McpServer(
     { name: "escritos-pjn", version: "0.1.0" },
     {
       instructions:
         "Conector del Sistema de Escritos Web del Poder Judicial de la Nación (Argentina). " +
-        "Permite ver la bandeja de escritos (pendientes de despacho o ya gestionados) y presentar escritos en PDF. " +
-        "REGLA OBLIGATORIA: nunca presentes un escrito sin el permiso previo y explícito del usuario en el chat, " +
-        "dado después de mostrarle expediente, dependencia, tipo, descripción y archivos. " +
-        "Para presentar: buscar_expediente → opciones_presentacion → preparar_subida (el usuario sube el PDF por el enlace) → " +
-        "crear_borrador con archivo_id → pedir permiso → presentar_borrador. No copies PDFs en base64 a mano.",
+        "Permite ver la bandeja de escritos (pendientes de despacho o ya gestionados) y dejar escritos en PDF cargados como BORRADOR. " +
+        "Este conector NO puede presentar escritos: la presentación la hace siempre el abogado desde el Sistema de Escritos del PJN. " +
+        "Para cargar un borrador: buscar_expediente → opciones_presentacion → preparar_subida (el usuario sube el PDF por el enlace) → " +
+        "crear_borrador con archivo_id. Después decile que lo revise y lo presente él en 'Mis borradores'. No copies PDFs en base64 a mano.",
     },
   );
 
@@ -208,7 +194,7 @@ export function buildServer(pjn, { baseUrl = null } = {}) {
     {
       title: "Buscar expediente",
       description:
-        "Busca un expediente por cámara, número y año y devuelve su id interno, necesario para presentar escritos. " +
+        "Busca un expediente por cámara, número y año y devuelve su id interno, necesario para cargar borradores. " +
         "Devuelve también los incidentes o subexpedientes con el mismo número.",
       inputSchema: {
         camara: z.string().describe("Código de cámara, ej. CIV, COM, CAF, CCF, CNT, CSS, CFP."),
@@ -238,7 +224,7 @@ export function buildServer(pjn, { baseUrl = null } = {}) {
   server.registerTool(
     "opciones_presentacion",
     {
-      title: "Opciones para presentar en un expediente",
+      title: "Opciones para cargar un escrito en un expediente",
       description:
         "Para un idExpediente, devuelve los destinatarios posibles (juzgado o sala), los tipos de escrito " +
         "(código: E=Escrito, M=Mero trámite, etc.), los tipos de escrito electrónico y los escritos que ya están en bandeja.",
@@ -317,8 +303,8 @@ export function buildServer(pjn, { baseUrl = null } = {}) {
       title: "Crear borrador de escrito (no lo presenta)",
       description:
         "Sube uno o más PDF y guarda el escrito como BORRADOR en 'Mis borradores' del Sistema de Escritos. " +
-        "NO lo presenta en el juzgado. Devuelve el id del borrador, un resumen y una frase de confirmación. " +
-        "Después mostrale el resumen al usuario y pedile permiso explícito antes de llamar a presentar_borrador. " +
+        "NO lo presenta: este conector no puede presentar escritos. Devuelve el id del borrador y un resumen para mostrarle al usuario, " +
+        "que lo revisa y lo presenta él desde el Sistema de Escritos del PJN. " +
         "Cada PDF: máx. 20 MB. Forma recomendada: archivo_id de preparar_subida. También acepta pdf_url https o, para archivos chicos, pdf_base64.",
       inputSchema: {
         idExpediente: z.number().int(),
@@ -394,53 +380,9 @@ export function buildServer(pjn, { baseUrl = null } = {}) {
         destino: d.descripcion,
         tipo: tipo.descripcion,
         archivos,
-        frase_confirmacion: codigoConfirmacion(borrador.id),
         siguiente_paso:
-          "Mostrale este resumen al usuario y preguntale si autoriza presentarlo. Solo si responde que sí, " +
-          "llamá a presentar_borrador con borrador_id y frase_confirmacion. Si no, podés borrarlo con borrar_borrador.",
-      });
-    }),
-  );
-
-  server.registerTool(
-    "presentar_borrador",
-    {
-      title: "PRESENTAR escrito en el juzgado (irreversible)",
-      description:
-        "Envía al juzgado un borrador creado con crear_borrador. ES IRREVERSIBLE: el escrito queda presentado. " +
-        "PROHIBIDO llamarla sin que el usuario haya dado su permiso explícito en el chat para ESTE escrito, " +
-        "después de ver expediente, destino, tipo y archivos. Requiere la frase_confirmacion que devolvió crear_borrador.",
-      inputSchema: {
-        borrador_id: z.number().int(),
-        frase_confirmacion: z.string(),
-        permiso_del_usuario: z
-          .string()
-          .min(2)
-          .describe("Las palabras textuales con las que el usuario autorizó la presentación."),
-      },
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    },
-    wrap(async ({ borrador_id, frase_confirmacion }) => {
-      if (codigoConfirmacion(borrador_id) !== frase_confirmacion.trim().toUpperCase()) {
-        throw new PjnError(
-          "Frase de confirmación inválida. Usá la que devolvió crear_borrador para este borrador, y solo con el permiso del usuario.",
-        );
-      }
-      const hoy = new Date();
-      const desde = new Date(hoy.getTime() - 30 * 86400000).toISOString().slice(0, 10);
-      const r = await pjn.listarEscritos({ bandeja: "MIS_BORRADORES", id: borrador_id, desde, hasta: hoy.toISOString().slice(0, 10) });
-      const b = r?.items?.find((x) => x.id === borrador_id);
-      if (!b) throw new PjnError("Ese id no está en 'Mis borradores'. Puede que ya se haya presentado o borrado.");
-
-      await pjn.enviarBorradores([borrador_id]);
-
-      const desp = await pjn
-        .listarEscritos({ bandeja: "ENVIADOS_A_DEPENDENCIA", id: borrador_id, desde, hasta: hoy.toISOString().slice(0, 10) })
-        .catch(() => null);
-      const e = desp?.items?.find((x) => x.id === borrador_id);
-      return ok({
-        resultado: "Escrito presentado",
-        ...(e ? resumenEscrito(e) : { id: borrador_id, expediente: b.expediente?.numeracion }),
+          "Mostrale este resumen al usuario. Para presentarlo, él entra a https://escritos.pjn.gov.ar → 'Mis borradores', " +
+          "lo revisa y lo envía. Si quiere descartarlo, podés borrarlo con borrar_borrador.",
       });
     }),
   );
