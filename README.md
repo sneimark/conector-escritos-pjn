@@ -132,7 +132,8 @@ Primera prueba: pedile a Claude "usá estado_conexion del conector de escritos".
 - Usa la API REST de la app: `/api/escritos`, `/api/expedientes`, `/api/destinatarios/{id}`,
   `/api/tipos-escrito`, `/api/adjuntos` y `/api/escritos/ingresar` (solo como borrador).
 - Las novedades salen de "Entradas" del portal (`api.pjn.gov.ar/eventos`, despachos y notificaciones)
-  más la lista de Consultas ordenada por última actuación, que incluye pases y escritos agregados.
+  más las listas "Relacionados" y "Favoritos" de Consultas por última actuación, que incluyen pases y
+  escritos agregados. De una causa que no está en ninguna de las dos solo se ven despachos y notificaciones.
 - Consultas no tiene API: el conector navega las páginas (`src/consultas.js`), de a una operación por
   vez y con una pausa entre pedidos para no cargar el sitio.
 - Límites de la app: PDF hasta 20 MB por archivo, descripción hasta 180 caracteres.

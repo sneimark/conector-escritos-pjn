@@ -55,7 +55,7 @@ function pdf() {
   return Buffer.from(s);
 }
 
-function pjnSimulado() {
+function pjnSimulado({ sinFavoritos = false } = {}) {
   const pedidos = [];
   let sesion = false;
   const html = (b, headers = {}) => new Response(b, { status: 200, headers });
@@ -86,6 +86,11 @@ function pjnSimulado() {
       assert.equal(body.get("a:order_by_form:j_9"), "a:order_by_form:j_9");
       return html(paginaLista([["COM 081031/1994", ""], ["COM 001234/2025", "28/12/2026"], ["CAF 000077/2016", "28/12/2026"]], [2]));
     }
+    if (u.pathname === "/scw/consultaListaFavoritos.seam") {
+      const propia = (h) => h.replaceAll("consultaListaRelacionados", "consultaListaFavoritos");
+      if (sinFavoritos) return html("<body>Lista de Expedientes Favoritos</body>");
+      return html(propia(paginaLista(o.method === "GET" ? [["CIV 000001/2020", "1/02/2020"]] : [["COM 001234/2025", "28/12/2026"], ["CSJ 004321/2014-00", "28/12/2026"], ["CIV 000001/2020", "1/02/2020"]], [])));
+    }
     if (u.pathname === "/scw/consultaNovedad.seam") return redir("http://scw.pjn.gov.ar/scw/expediente.seam?cid=7");
     if (u.pathname === "/scw/expediente.seam") {
       if (o.method === "GET") return html(paginaCausa);
@@ -103,7 +108,7 @@ async function mcp(sim, { eventos = { items: [], hasNext: false } } = {}) {
   const pjn = {
     usuario: "20111111112",
     buscarExpediente: async ({ camara, numero, anio }) => [
-      { id: camara === "CAF" ? 77 : 99, numeracion: `${camara} ${numero}/${anio}`, numeroSubexpediente: 0 },
+      { id: { CAF: 77, CSJ: 55 }[camara] || 99, numeracion: `${camara} ${numero}/${anio}`, numeroSubexpediente: 0 },
       { id: 100, numeracion: `${camara} ${numero}/${anio}/1`, numeroSubexpediente: 1 },
     ],
   };
@@ -123,6 +128,7 @@ test("fechas y números de expediente", () => {
   assert.equal(fechaIso("7/08/2026"), "2026-08-07");
   assert.equal(fechaIso(""), null);
   assert.deepEqual(partesExpediente("CCC 017979/2025/TO01/3"), { camara: "CCC", numero: 17979, anio: 2025, sub: "TO01/3" });
+  assert.deepEqual(partesExpediente("CSJ 004321/2014-00"), { camara: "CSJ", numero: 4321, anio: 2014, sub: null });
   assert.equal(claveCausa("CCC 017979/2025/TO01/3"), claveCausa("CCC 17979/2025/TO1/3"));
 });
 
@@ -168,18 +174,28 @@ test("herramientas: expediente, documento y cédula agregada", async () => {
   assert.match((await usar("leer_documento", { documento_id: "despacho:a+b/c=" })).texto, /Hola PJN/);
   assert.equal(sim.pedidos.at(-1).url.searchParams.get("id"), "a+b/c=");
   assert.match((await usar("leer_documento", { documento_id: "cedula:zz" })).texto, /Hola PJN/);
-  assert.ok((await usar("leer_documento", { documento_id: "otro:zz" })).error);
+  assert.match((await usar("leer_documento", { documento_id: "deo:zz" })).texto, /Hola PJN/);
+  assert.equal(sim.pedidos.at(-1).url.searchParams.get("tipoDoc"), "deo");
 });
 
 test("novedades: junta las dos fuentes y avisa si una falla", async () => {
   const items = [{ fechaAccion: Date.parse("2026-12-28T14:00:00Z"), link: { url: "/scw/consultaNovedad.seam?idCamara=2&eid=77" }, payload: { claveExpediente: "CAF 77/2016/CA1", caratulaExpediente: "X", tipoEvento: "despacho" } }];
   const r = await (await mcp(pjnSimulado(), { eventos: { items, hasNext: false } }))("novedades", { desde: "2026-12-27" });
-  assert.equal(r.json.total, 2);
+  assert.equal(r.json.total, 3, "la causa que solo está en Favoritos aparece, y la repetida una vez");
+  assert.equal(r.json.avisos, undefined);
+  assert.ok(r.json.causas.some((c) => c.expediente === "CSJ 004321/2014-00" && c.actuaciones));
+  const corta = await (await mcp(pjnSimulado(), { eventos: { items, hasNext: false } }))("novedades", { desde: "2026-12-27", detallar: false });
+  assert.equal(corta.json.total, 3, "el recurso /CA1 no repite la causa");
+  const futura = await (await mcp(pjnSimulado(), { eventos: { items: [{ ...items[0], fechaAccion: Date.parse("2026-12-29T14:00:00Z") }], hasNext: false } }))("novedades", { desde: "2026-12-29" });
+  assert.match(futura.json.causas[0].aclaracion, /todavía no lo muestra/);
+  const sin = await (await mcp(pjnSimulado({ sinFavoritos: true })))("novedades", { desde: "2026-12-27", detallar: false });
+  assert.equal(sin.json.total, 2);
+  assert.match(sin.json.avisos[0], /Favoritos.*vacía/);
   const caf = r.json.causas.find((c) => c.idExpediente === 77);
   assert.equal(caf.entradas.length, 1);
   assert.equal(caf.actuaciones.length, 2);
   const f = await (await mcp(pjnSimulado(), { eventos: new Error("caído") }))("novedades", { desde: "2026-12-27" });
-  assert.equal(f.json.total, 2);
+  assert.equal(f.json.total, 3);
   assert.match(f.json.avisos[0], /caído/);
 });
 
