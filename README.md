@@ -43,6 +43,9 @@ URL https pública del PDF, o base64 para archivos muy chicos.
 
 ### Cómo se deja nota
 
+Solo los martes y viernes, hora de Buenos Aires. Los demás días el conector no arma la lista ni deja
+notas, aunque el PJN muestre causas habilitadas.
+
 1. `preparar_notas` trae las causas que el PJN habilita en ese momento, con sus últimos movimientos.
 2. Abrís el enlace, marcás las causas y confirmás. Ninguna viene marcada. Sirve una vez y solo ese día.
 3. El conector deja la nota de a una causa y comprueba en el expediente que haya quedado. Si algo no

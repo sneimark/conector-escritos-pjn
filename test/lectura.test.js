@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ConsultasClient, fechaIso, partesExpediente } from "../src/consultas.js";
 import { claveCausa } from "../src/lectura.js";
-import { crearListaNotas, iniciarNotas, listaNotas, paginaNotas, resultadoNotas } from "../src/notas.js";
+import { crearListaNotas, esDiaDeNota, iniciarNotas, listaNotas, paginaNotas, resultadoNotas } from "../src/notas.js";
 import { buildServer } from "../src/tools.js";
 
 const VS = (v) => `<input type="hidden" name="javax.faces.ViewState" value="${v}">`;
@@ -184,7 +184,8 @@ test("novedades: junta las dos fuentes y avisa si una falla", async () => {
 
 // ---------- Dejar nota ----------
 
-const HOY = new Date().toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" });
+const MARTES = Date.parse("2026-12-29T15:00:00Z");
+const HOY = new Date(MARTES).toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" });
 const HOY_AR = HOY.split("-").reverse().join("/");
 
 /** PJN simulado con el filtro "Dejar nota". `fallar`: la confirmación no deja la nota. */
@@ -232,7 +233,8 @@ async function listaDe(sim) {
   return { id, consultas, causas };
 }
 
-test("nota: listar no deja ninguna y se deja solo en las marcadas", async () => {
+test("nota: listar no deja ninguna y se deja solo en las marcadas", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MARTES });
   const sim = pjnConNotas();
   const { id, consultas, causas } = await listaDe(sim);
   assert.equal(causas.length, 3);
@@ -252,7 +254,8 @@ test("nota: listar no deja ninguna y se deja solo en las marcadas", async () => 
   assert.equal(sim.confirmadas.length, 2);
 });
 
-test("nota: si no se puede comprobar, no insiste y frena el resto", async () => {
+test("nota: si no se puede comprobar, no insiste y frena el resto", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MARTES });
   const sim = pjnConNotas({ fallar: true });
   const { id, consultas } = await listaDe(sim);
   iniciarNotas(id, [0, 1], { pjn: sim.pjn, consultas });
@@ -273,4 +276,26 @@ test("nota: Claude no tiene ninguna herramienta que la deje", async () => {
   await Promise.all([server.connect(a), c.connect(b)]);
   const nombres = (await c.listTools()).tools.map((t) => t.name).filter((n) => /nota/.test(n));
   assert.deepEqual(nombres.sort(), ["estado_notas", "preparar_notas"]);
+});
+
+test("nota: solo martes y viernes, con la fecha de Buenos Aires", async (t) => {
+  const dias = ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02", "2027-01-03"];
+  assert.deepEqual(dias.map((d) => esDiaDeNota(Date.parse(`${d}T15:00:00Z`))), [false, true, false, false, true, false, false]);
+  assert.equal(esDiaDeNota(Date.parse("2026-12-30T02:00:00Z")), true, "martes 23 h en Buenos Aires");
+  assert.equal(esDiaDeNota(Date.parse("2026-12-29T02:00:00Z")), false, "lunes 23 h en Buenos Aires");
+
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-28T15:00:00Z") });
+  const sim = pjnConNotas();
+  const { id, consultas } = await listaDe(sim);
+  const r = iniciarNotas(id, [0], { pjn: sim.pjn, consultas });
+  assert.equal(r.status, 409);
+  assert.match(r.error, /martes y viernes/);
+  assert.deepEqual(sim.confirmadas, []);
+
+  const server = buildServer({}, { baseUrl: "https://x", portal: {}, consultas: {} });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const c = new Client({ name: "t", version: "1" });
+  await Promise.all([server.connect(a), c.connect(b)]);
+  const lista = await c.callTool({ name: "preparar_notas", arguments: {} });
+  assert.match(lista.content[0].text, /martes y viernes/);
 });

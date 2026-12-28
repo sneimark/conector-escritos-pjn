@@ -13,6 +13,12 @@ const TTL_MS = 2 * 60 * 60 * 1000; // 2 horas
 const MAX_LISTAS = 20;
 const MAX_DETALLE = 15; // causas con movimientos a la vista en la página
 
+// Regla del estudio: las notas se dejan solo los martes y viernes (hora de
+// Buenos Aires), aunque el PJN muestre causas habilitadas otros días.
+const DIAS_DE_NOTA = [2, 5];
+const SOLO_MARTES_Y_VIERNES = "Las notas se dejan solo los martes y viernes. Hoy no es día de nota.";
+export const esDiaDeNota = (t = Date.now()) => DIAS_DE_NOTA.includes(new Date(`${diaBsAs(t)}T12:00:00Z`).getUTCDay());
+
 // id → { creada, dia, causas, estado: "pendiente" | "en_curso" | "terminado", marcadas }
 const listas = new Map();
 
@@ -48,6 +54,7 @@ export function iniciarNotas(id, marcadas, { pjn, consultas }) {
   const l = listaNotas(id);
   if (!l) return { error: "El enlace venció o no existe. Pedile a Claude uno nuevo.", status: 404 };
   if (l.estado !== "pendiente") return { error: "Esta lista ya se usó. Pedile a Claude una nueva.", status: 409 };
+  if (!esDiaDeNota()) return { error: SOLO_MARTES_Y_VIERNES, status: 409 };
   if (l.dia !== diaBsAs(Date.now())) return { error: "La lista es de otro día. Pedile a Claude una nueva.", status: 409 };
   const validas =
     Array.isArray(marcadas) && marcadas.length > 0 && new Set(marcadas).size === marcadas.length && marcadas.every((i) => Number.isInteger(i) && l.causas[i] && !l.causas[i].nota_hoy);
@@ -58,7 +65,8 @@ export function iniciarNotas(id, marcadas, { pjn, consultas }) {
   l.trabajo = (async () => {
     let frenar = false;
     for (const c of l.marcadas) {
-      if (frenar) {
+      // Si pasó la medianoche en el medio, tampoco se sigue.
+      if (frenar || l.dia !== diaBsAs(Date.now())) {
         c.resultado = "no_intentada";
         continue;
       }
@@ -96,7 +104,7 @@ export function registrarNotas(server, { pjn, consultas, baseUrl, ok, wrap }) {
     {
       title: "Preparar lista para dejar nota",
       description:
-        "Trae las causas en las que el PJN permite dejar nota en este momento y arma una página para que el usuario marque en cuáles dejarla. " +
+        "Solo martes y viernes, los días de nota. Trae las causas en las que el PJN permite dejar nota en este momento y arma una página para que el usuario marque en cuáles dejarla. " +
         "NO deja ninguna nota: eso pasa solo cuando el usuario marca y confirma en el enlace. Mostrale un resumen y el enlace; " +
         "no abras ni completes esa página por él. El enlace sirve una vez, durante 2 horas y solo en el día. Después consultá estado_notas.",
       inputSchema: {
@@ -105,6 +113,7 @@ export function registrarNotas(server, { pjn, consultas, baseUrl, ok, wrap }) {
       annotations: { readOnlyHint: true },
     },
     wrap(async ({ dias = 7 }) => {
+      if (!esDiaDeNota()) return ok(SOLO_MARTES_Y_VIERNES);
       const { causas, completo } = await consultas.causasParaNota();
       if (!causas.length) return ok("El PJN no muestra ninguna causa habilitada para dejar nota en este momento.");
       causas.sort((a, b) => ((a.ultima_actuacion || "") < (b.ultima_actuacion || "") ? 1 : -1));
@@ -146,7 +155,7 @@ export function registrarNotas(server, { pjn, consultas, baseUrl, ok, wrap }) {
       description:
         "Muestra qué causas marcó el usuario y si quedó la nota en cada una, comprobado en el expediente. " +
         "dejada = verificada; ya_tenia = ya había una nota suya de hoy; no_habilitada = el PJN ya no la permite; " +
-        "sin_confirmar o error = hay que revisarla en el portal; no_identificada = no se dejó, hay que hacerlo en el portal; no_intentada = se frenó antes por un problema.",
+        "sin_confirmar o error = hay que revisarla en el portal; no_identificada = no se dejó, hay que hacerlo en el portal; no_intentada = se frenó antes por un problema o por el cambio de día.",
       inputSchema: { lista_id: z.string() },
       annotations: { readOnlyHint: true },
     },
@@ -189,7 +198,7 @@ const causas=n=>n===1?'1 causa':n+' causas';
 function pintar(){const n=marcadas().length;b.disabled=!n;v.hidden=!confirmar;
 b.textContent=!n?'Marcá al menos una causa':confirmar?'Confirmar: dejar nota en '+causas(n):'Dejar nota en '+causas(n)}
 lista.onchange=()=>{confirmar=false;pintar()};v.onclick=()=>{confirmar=false;pintar()};
-const T={en_espera:'En espera',en_curso:'Dejando nota…',dejada:'Nota dejada y comprobada',ya_tenia:'Ya tenía una nota tuya de hoy',no_habilitada:'El PJN ya no permite dejar nota',sin_confirmar:'No pude comprobarla: revisala en el portal',error:'No se pudo: revisala en el portal',no_identificada:'No la dejé porque no pude identificar la causa: hacelo desde el portal',no_intentada:'No se intentó, por el problema anterior'};
+const T={en_espera:'En espera',en_curso:'Dejando nota…',dejada:'Nota dejada y comprobada',ya_tenia:'Ya tenía una nota tuya de hoy',no_habilitada:'El PJN ya no permite dejar nota',sin_confirmar:'No pude comprobarla: revisala en el portal',error:'No se pudo: revisala en el portal',no_identificada:'No la dejé porque no pude identificar la causa: hacelo desde el portal',no_intentada:'No se intentó'};
 function mostrar(j){res.replaceChildren(...j.marcadas.map(c=>{const p=document.createElement('p'),s=document.createElement('b');s.textContent=c.expediente;p.append(s,' '+c.caratula+': '+(T[c.resultado]||c.resultado)+(c.hora?' ('+c.hora+')':'')+(c.motivo?'. '+c.motivo:''));return p}))}
 async function seguir(){lista.hidden=true;b.hidden=true;v.hidden=true;let fallas=0;
 for(;;){try{const r=await fetch(location.pathname+'/estado');if(!r.ok)throw 0;const j=await r.json();fallas=0;mostrar(j);if(j.estado==='terminado'){const p=document.createElement('p');p.textContent='Terminado. Podés cerrar esta página.';res.append(p);return}}
