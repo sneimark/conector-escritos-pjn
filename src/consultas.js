@@ -1,0 +1,383 @@
+// Cliente de solo lectura del Sistema de Consulta Web del PJN
+// (https://scw.pjn.gov.ar/scw), de donde salen las causas, sus actuaciones y
+// los documentos.
+//
+// A diferencia de Escritos, no hay una API: son páginas JSF/RichFaces con
+// estado de sesión. Por eso se navega como el navegador (cookies, ViewState) y
+// se lee el HTML. Los ids "j_idt123" cambian entre versiones del sitio, así que
+// nada depende de ellos: los controles se ubican por su función en la página.
+//
+// Solo se tocan tres controles: ordenar la lista por fecha, cambiar de página
+// en la lista y cambiar de página en las actuaciones. No hay código para
+// "Dejar nota", favoritos ni "Presentar escrito".
+
+import * as cheerio from "cheerio";
+import { PjnError, UA, errorIngreso, formularioIngreso } from "./pjn.js";
+
+const BASE = "https://scw.pjn.gov.ar";
+const LISTA = "/scw/consultaListaRelacionados.seam";
+const CAUSA = "/scw/expediente.seam";
+const CAUSA_POR_ID = "/scw/consultaNovedad.seam";
+const VISOR = "/scw/viewer.seam";
+const SSO_HOST = "sso.pjn.gov.ar";
+
+const PAUSA_MS = 250; // entre pedidos, para no cargar el sitio del PJN
+const ESPERA_MS = 30_000;
+const MAX_SALTOS = 15;
+
+/** Ids de cámara que usa Consultas (los del selector de "Nueva Consulta Pública"). */
+export const CAMARAS = Object.fromEntries(
+  ("CSJ CIV CAF CCF CNE CSS CPE CNT CFP CCC COM CPF CPN FBB FCR FCB FCT FGR FLP FMP FMZ FPO FPA FRE FSA FRO FSM FTU")
+    .split(" ")
+    .map((codigo, id) => [codigo, id]),
+);
+
+const limpio = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+
+/** "7/08/2026" → "2026-08-07" (null si no hay fecha). */
+export function fechaIso(s) {
+  const m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s || "");
+  return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : null;
+}
+
+/** "CCC 017979/2025/TO01/3" → { camara, numero, anio, sub }. */
+export function partesExpediente(s) {
+  const m = /^([A-Z]{3})\s+0*(\d+)\/(\d{4})(?:\/(.+))?$/.exec(limpio(s));
+  return m ? { camara: m[1], numero: Number(m[2]), anio: Number(m[3]), sub: m[4] || null } : null;
+}
+
+export class ConsultasClient {
+  constructor({ usuario, password, fetch: f = globalThis.fetch, pausaMs = PAUSA_MS }) {
+    this.usuario = String(usuario).replace(/\D/g, "");
+    this.password = password;
+    this.fetch = f;
+    this.pausaMs = pausaMs;
+    this.cookies = new Map(); // host → Map(nombre → valor)
+    this.cola = Promise.resolve();
+  }
+
+  // ---------- Transporte ----------
+
+  // El sitio guarda en la sesión en qué página está cada consulta: dos
+  // operaciones a la vez se pisarían, así que van de a una. Si la sesión venció
+  // a mitad de camino, se repite una vez desde cero.
+  #enOrden(fn) {
+    const turno = this.cola.then(async () => {
+      try {
+        return await fn();
+      } catch (err) {
+        if (!err?.sesionPerdida) throw err;
+        this.cookies.clear();
+        return fn();
+      }
+    });
+    this.cola = turno.catch(() => {});
+    return turno;
+  }
+
+  #guardarCookies(host, res) {
+    const jar = this.cookies.get(host) || new Map();
+    for (const c of res.headers.getSetCookie?.() || []) {
+      const [par] = c.split(";");
+      const i = par.indexOf("=");
+      if (i > 0) jar.set(par.slice(0, i).trim(), par.slice(i + 1).trim());
+    }
+    this.cookies.set(host, jar);
+  }
+
+  /** Pide una URL siguiendo redirecciones a mano y pasando por el ingreso si hace falta. */
+  async #pedir(url, { method = "GET", body, headers = {} } = {}) {
+    let actual = new URL(url, BASE);
+    let ingresos = 0;
+    for (let i = 0; i < MAX_SALTOS; i++) {
+      if (actual.protocol === "http:") actual.protocol = "https:";
+      // Las cookies y la clave nunca salen de los sitios del PJN.
+      if (actual.protocol !== "https:" || !actual.hostname.endsWith(".pjn.gov.ar")) {
+        throw new PjnError(`El PJN redirigió a un sitio inesperado (${actual.hostname}).`);
+      }
+      if (this.pausaMs) await new Promise((r) => setTimeout(r, this.pausaMs));
+      const cookie = [...(this.cookies.get(actual.hostname) || [])].map(([k, v]) => `${k}=${v}`).join("; ");
+      const res = await this.fetch(actual, {
+        method,
+        body,
+        headers: { "User-Agent": UA, ...headers, ...(cookie ? { Cookie: cookie } : {}) },
+        redirect: "manual",
+        signal: AbortSignal.timeout(ESPERA_MS),
+      });
+      this.#guardarCookies(actual.hostname, res);
+
+      const destino = res.headers.get("location");
+      if (res.status >= 300 && res.status < 400 && destino) {
+        await res.body?.cancel();
+        actual = new URL(destino, actual);
+        if (![307, 308].includes(res.status)) {
+          method = "GET";
+          body = undefined;
+          headers = {};
+        }
+        continue;
+      }
+
+      if (actual.hostname === SSO_HOST) {
+        const html = await res.text();
+        if (ingresos++) throw errorIngreso(html);
+        const form = formularioIngreso(html, res.status, this);
+        actual = new URL(form.action, actual);
+        if (actual.hostname !== SSO_HOST) throw new PjnError("El formulario de ingreso del PJN apunta a otro sitio.");
+        method = "POST";
+        body = form.body;
+        headers = { "Content-Type": "application/x-www-form-urlencoded" };
+        continue;
+      }
+      if (!res.ok) throw new PjnError(`Consultas del PJN respondió ${res.status}.`, res.status);
+      return { res, url: actual, ingreso: ingresos > 0 };
+    }
+    throw new PjnError("El PJN redirigió demasiadas veces al abrir Consultas.");
+  }
+
+  async #pagina(url, opciones) {
+    let r = await this.#pedir(url, opciones);
+    // Después de ingresar, el sitio puede dejar en la portada y no en lo pedido.
+    if (r.ingreso) r = await this.#pedir(url, opciones);
+    return { $: cheerio.load(await r.res.text()), url: r.url };
+  }
+
+  // ---------- Formularios JSF ----------
+
+  #campos($, form) {
+    const campos = new URLSearchParams();
+    form.find("input, select, textarea").each((_, el) => {
+      const e = $(el);
+      const nombre = e.attr("name");
+      const tipo = (e.attr("type") || "").toLowerCase();
+      if (!nombre || e.attr("disabled") !== undefined) return;
+      if (["submit", "button", "image", "file", "reset"].includes(tipo)) return;
+      if (["checkbox", "radio"].includes(tipo) && e.attr("checked") === undefined) return;
+      campos.append(nombre, el.tagName === "select" ? e.find("option[selected]").attr("value") ?? "" : e.attr("value") ?? (tipo === "checkbox" ? "on" : ""));
+    });
+    return campos;
+  }
+
+  #destino(form, url) {
+    const destino = new URL(form.attr("action") || url, url);
+    const cid = url.searchParams.get("cid");
+    if (cid && !destino.searchParams.has("cid")) destino.searchParams.set("cid", cid);
+    if (destino.origin !== BASE || ![LISTA, CAUSA].includes(destino.pathname)) {
+      throw new PjnError("La página de Consultas cambió: el formulario apunta a otro lugar.");
+    }
+    return destino;
+  }
+
+  /**
+   * Pasa a la página n de una tabla. `estado` es { $, url, form, $pag, vs }:
+   * la página original y el último fragmento recibido.
+   */
+  async #irAPagina(estado, n, contenedor) {
+    const enlace = estado.$pag(`${contenedor} a`)
+      .filter((_, a) => limpio(estado.$pag(a).text()) === String(n))
+      .first();
+    const id = enlace.attr("id");
+    if (!id) return null;
+    const campos = this.#campos(estado.$, estado.form);
+    campos.set("javax.faces.ViewState", estado.vs);
+    for (const [k, v] of Object.entries({
+      "javax.faces.source": id,
+      "javax.faces.partial.event": "click",
+      "javax.faces.partial.execute": `${id} @component`,
+      "javax.faces.partial.render": "@component",
+      conversationPropagation: "join",
+      "org.richfaces.ajax.component": id,
+      [id]: id,
+      rfExt: "null",
+      "AJAX:EVENTS_COUNT": "1",
+      "javax.faces.partial.ajax": "true",
+    })) campos.set(k, v);
+
+    const { res } = await this.#pedir(this.#destino(estado.form, estado.url), {
+      method: "POST",
+      body: campos,
+      headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8", "Faces-Request": "partial/ajax" },
+    });
+    const xml = cheerio.load(await res.text(), { xmlMode: true });
+    let html = "";
+    let vs = estado.vs;
+    xml("update").each((_, u) => {
+      const t = xml(u).text();
+      if ((xml(u).attr("id") || "").includes("ViewState")) vs = t;
+      else html += t;
+    });
+    if (!html) throw sesionPerdida();
+    return { ...estado, $pag: cheerio.load(html), vs };
+  }
+
+  #estado($, url, form) {
+    const vs = form.find('[name="javax.faces.ViewState"]').attr("value");
+    if (!vs) throw new PjnError("La página de Consultas cambió: falta el estado del formulario.");
+    return { $, url, form, $pag: $, vs };
+  }
+
+  // ---------- Lectura ----------
+
+  /** Causas en trámite con última actuación desde `desde` (AAAA-MM-DD), la más nueva primero. */
+  causasConMovimiento(desde, { maxPaginas = 20 } = {}) {
+    return this.#enOrden(async () => {
+      let { $, url } = await this.#pagina(LISTA);
+      const orden = $('form[id$="order_by_form"]');
+      const combo = orden.find("select").filter((_, s) => $(s).find('option[value="FECHA"]').length > 0);
+      const boton = orden.find("a").filter((_, a) => limpio($(a).text()) === "Ordenar");
+      const accion = /\{'([^']+)':'\1'/.exec((boton.attr("onclick") || "").replaceAll("\\", ""))?.[1];
+      if (!combo.length || !accion) throw cambio($, "la lista de causas");
+      const campos = this.#campos($, orden);
+      campos.set(combo.attr("name"), "FECHA");
+      campos.set(accion, accion);
+      ({ $, url } = await this.#pagina(this.#destino(orden, url), {
+        method: "POST",
+        body: campos,
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      }));
+
+      const form = $('form[id$="tablaConsultaForm"]');
+      if (!form.length) throw cambio($, "la lista de causas");
+      let estado = this.#estado($, url, form);
+      const causas = [];
+      let completo = false;
+      for (let n = 1; ; ) {
+        const filas = leerLista(estado.$pag);
+        if (!filas.length && n === 1) throw cambio($, "la lista de causas");
+        causas.push(...filas.filter((c) => c.ultima_actuacion && c.ultima_actuacion >= desde));
+        // Las causas sin fecha vienen primero; las demás, de la más nueva a la más vieja.
+        if (filas.some((c) => c.ultima_actuacion && c.ultima_actuacion < desde)) {
+          completo = true;
+          break;
+        }
+        if (++n > maxPaginas) break;
+        const sig = await this.#irAPagina(estado, n, ".pagination");
+        if (!sig) {
+          completo = filas.length < 15;
+          break;
+        }
+        estado = sig;
+      }
+      return { causas, completo };
+    });
+  }
+
+  /** Datos y actuaciones de una causa, de la más nueva a la más vieja. */
+  leerCausa({ idCamara, idExpediente, desde, maxPaginas = 1 }) {
+    return this.#enOrden(async () => {
+      const u = new URL(CAUSA_POR_ID, BASE);
+      u.search = new URLSearchParams({ identificacion: this.usuario, idCamara, eid: idExpediente }).toString();
+      const { $, url } = await this.#pagina(u);
+      const form = $("form").filter((_, f) => $(f).attr("id") === "expediente");
+      if (url.pathname !== CAUSA || !form.length) {
+        throw new PjnError("Consultas no mostró esa causa. Puede ser reservada o no estar vinculada a tu usuario.");
+      }
+      const dato = (fin) => limpio($(`[id$=":${fin}"]`).first().text()) || null;
+      const numeracion = /\b[A-Z]{3}\s+\d{4,6}\/\d{4}(?:\/[\w\-]+)*/.exec(limpio(form.text()))?.[0] || null;
+
+      let estado = this.#estado($, url, form);
+      const actuaciones = [];
+      let hayMas = false;
+      for (let n = 1; ; ) {
+        const filas = leerActuaciones(estado.$pag);
+        if (!filas) throw cambio($, "las actuaciones");
+        actuaciones.push(...filas);
+        const llegoAlLimite = desde && filas.some((a) => a.fecha && a.fecha < desde);
+        const haySiguiente = estado.$pag('[id$="divPagesAct"] a').filter((_, a) => limpio(estado.$pag(a).text()) === String(n + 1)).length > 0;
+        if (llegoAlLimite) break;
+        if (++n > maxPaginas || !haySiguiente) {
+          hayMas = haySiguiente;
+          break;
+        }
+        const sig = await this.#irAPagina(estado, n, '[id$="divPagesAct"]');
+        estado = sig;
+      }
+      return {
+        expediente: numeracion,
+        caratula: dato("detailCover"),
+        dependencia: dato("detailDependencia"),
+        situacion: dato("detailSituation"),
+        actuaciones: desde ? actuaciones.filter((a) => !a.fecha || a.fecha >= desde) : actuaciones,
+        hay_mas_actuaciones: hayMas,
+      };
+    });
+  }
+
+  /** Baja el PDF de una actuación. */
+  descargarDocumento({ tipo, id }) {
+    return this.#enOrden(async () => {
+      const u = new URL(VISOR, BASE);
+      u.search = new URLSearchParams({ id, tipoDoc: tipo }).toString();
+      let r = await this.#pedir(u);
+      if (r.ingreso) r = await this.#pedir(u);
+      const buf = Buffer.from(await r.res.arrayBuffer());
+      if (buf.subarray(0, 5).toString() !== "%PDF-") {
+        throw new PjnError("El PJN no devolvió ese documento. Volvé a leer la causa para obtener un documento_id nuevo.");
+      }
+      return buf;
+    });
+  }
+
+  /** Prueba el ingreso a Consultas. */
+  probar() {
+    return this.#enOrden(async () => {
+      const { $ } = await this.#pagina(LISTA);
+      if (!leerLista($).length) throw cambio($, "la lista de causas");
+      return true;
+    });
+  }
+}
+
+function sesionPerdida() {
+  const e = new PjnError("Se perdió la sesión con Consultas del PJN. Probá de nuevo.");
+  e.sesionPerdida = true;
+  return e;
+}
+
+function cambio($, que) {
+  return new PjnError(
+    `No pude leer ${que} en Consultas del PJN (página "${limpio($("title").text()) || "sin título"}"). ` +
+      "Puede que el PJN haya cambiado el sitio y haya que actualizar el conector.",
+  );
+}
+
+/** Filas de la "Lista de Expedientes Relacionados". */
+export function leerLista($) {
+  const filas = [];
+  $('table[id$=":dataTable"] tr').each((_, tr) => {
+    const c = $(tr).children("td").map((_, td) => limpio($(td).text())).get();
+    if (!partesExpediente(c[0])) return;
+    filas.push({ expediente: c[0], dependencia: c[1], caratula: c[2], situacion: c[3], ultima_actuacion: fechaIso(c[4]) });
+  });
+  return filas;
+}
+
+/** Filas de la solapa "Actuaciones"; null si la tabla no está. */
+export function leerActuaciones($) {
+  const tabla = $('[id="expediente:action-table"]');
+  if (!tabla.length) return null;
+  const filas = [];
+  tabla.find("tr").each((_, tr) => {
+    const tds = $(tr).children("td");
+    if (tds.length < 6) return;
+    const celda = (i) => {
+      const td = tds.eq(i).clone();
+      td.find(".sr-only, script, style").remove();
+      return limpio(td.text());
+    };
+    const fila = {
+      fecha: fechaIso(celda(2)),
+      tipo: celda(3),
+      detalle: celda(4),
+      oficina: celda(1).replace(/^Oficina:\s*/, ""),
+      fojas: celda(5) || undefined,
+    };
+    const href = tds.eq(0).find('a[href*="viewer.seam"]').first().attr("href");
+    if (href) {
+      const q = new URL(href, BASE).searchParams;
+      if (q.get("id") && q.get("tipoDoc")) fila.documento_id = `${q.get("tipoDoc")}:${q.get("id")}`;
+    }
+    filas.push(fila);
+  });
+  return filas;
+}
