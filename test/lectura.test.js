@@ -317,3 +317,12 @@ test("nota: ni feriados ni inhábiles judiciales", () => {
   assert.throws(() => motivoSinNota(Date.parse("2026-12-28T15:00:00Z"), "24/12/2027"), /DIAS_INHABILES/);
   assert.equal(diaBsAs(Date.parse("2026-12-29T02:00:00Z")), "2026-12-28");
 });
+
+test("nota: si no se puede, pasa al martes o viernes hábil siguiente", () => {
+  const aviso = (d, extra = "") => motivoSinNota(Date.parse(`${d}T15:00:00Z`), extra);
+  assert.match(aviso("2026-12-28"), /martes 29\/12\/2026/);
+  assert.match(aviso("2027-01-01"), /martes 02\/02\/2027/, "Año Nuevo cae en la feria de enero");
+  assert.match(aviso("2027-02-09"), /viernes 12\/02\/2027/, "Carnaval");
+  assert.match(aviso("2027-03-26"), /martes 30\/03\/2027/, "Viernes Santo");
+  assert.match(aviso("2027-12-24", "2027-12-24"), /martes 28\/12\/2027/);
+});

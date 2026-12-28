@@ -44,7 +44,8 @@ URL https pública del PDF, o base64 para archivos muy chicos.
 ### Cómo se deja nota
 
 Solo los martes y viernes que no sean feriado ni inhábiles judiciales, hora de Buenos Aires. Los demás
-días el conector no arma la lista ni deja notas, aunque el PJN muestre causas habilitadas.
+días el conector no arma la lista ni deja notas, aunque el PJN muestre causas habilitadas,
+y avisa cuál es el próximo martes o viernes hábil.
 
 Ya conoce los feriados de fecha fija, Carnaval, Viernes Santo, la feria de enero y el 16 de noviembre.
 Lo que se publica durante el año (feria de invierno, asuetos de la Corte) se agrega en la variable

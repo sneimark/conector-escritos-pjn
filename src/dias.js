@@ -1,5 +1,6 @@
 // Días en que se puede dejar nota: martes y viernes que no sean feriado ni
-// inhábiles judiciales (regla del estudio), con la fecha de Buenos Aires.
+// inhábiles judiciales (regla del estudio), con la fecha de Buenos Aires. Si ese
+// día no se puede, la nota pasa al martes o viernes hábil siguiente.
 //
 // Se conocen de antemano: los feriados nacionales de fecha fija (ley 27.399),
 // Carnaval, Viernes Santo, la feria de enero (Reglamento para la Justicia
@@ -55,14 +56,28 @@ function rangos(texto) {
     });
 }
 
-/** Por qué no se puede dejar nota en ese momento; null si es día de nota. */
+/**
+ * Por qué no se puede dejar nota en ese momento, con el próximo día de nota;
+ * null si es día de nota.
+ */
 export function motivoSinNota(t = Date.now(), extra = process.env.DIAS_INHABILES || "") {
   const cargados = [...INHABILES_PUBLICADOS, ...rangos(extra)];
-  const dia = diaBsAs(t);
+  const hoy = diaBsAs(t);
+  const motivo = impedimento(hoy, cargados);
+  if (!motivo) return null;
+  let proximo = sumar(hoy, 1);
+  while (impedimento(proximo, cargados)) proximo = sumar(proximo, 1);
+  const [a, m, d] = proximo.split("-");
+  return `${motivo} Próximo día de nota: ${diaSemana(proximo) === 2 ? "martes" : "viernes"} ${d}/${m}/${a}.`;
+}
+
+const diaSemana = (dia) => new Date(`${dia}T12:00:00Z`).getUTCDay();
+
+function impedimento(dia, cargados) {
   const [anio, mes] = dia.split("-");
   const fijo = dia.slice(5);
 
-  if (![2, 5].includes(new Date(`${dia}T12:00:00Z`).getUTCDay())) return "Las notas se dejan solo los martes y viernes. Hoy no es día de nota.";
+  if (![2, 5].includes(diaSemana(dia))) return "Las notas se dejan solo los martes y viernes. Hoy no es día de nota.";
   if (mes === "01") return "Hoy es inhábil (feria judicial de enero): no se deja nota.";
   if (FIJOS[fijo]) return `Hoy es feriado o inhábil (${FIJOS[fijo]}): no se deja nota.`;
   const domingo = pascua(Number(anio));
