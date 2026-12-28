@@ -18,6 +18,7 @@ import { PjnError, UA, errorIngreso, formularioIngreso } from "./pjn.js";
 
 const BASE = "https://scw.pjn.gov.ar";
 const LISTA = "/scw/consultaListaRelacionados.seam";
+const FAVORITOS = "/scw/consultaListaFavoritos.seam";
 const CAUSA = "/scw/expediente.seam";
 const CAUSA_POR_ID = "/scw/consultaNovedad.seam";
 const VISOR = "/scw/viewer.seam";
@@ -42,9 +43,9 @@ export function fechaIso(s) {
   return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : null;
 }
 
-/** "CCC 017979/2025/TO01/3" → { camara, numero, anio, sub }. */
+/** "CCC 017979/2025/TO01/3" → { camara, numero, anio, sub }. La Corte agrega "-00" al final. */
 export function partesExpediente(s) {
-  const m = /^([A-Z]{3})\s+0*(\d+)\/(\d{4})(?:\/(.+))?$/.exec(limpio(s));
+  const m = /^([A-Z]{3})\s+0*(\d+)\/(\d{4})(?:\/(.+))?$/.exec(limpio(s).replace(/-0+$/, ""));
   return m ? { camara: m[1], numero: Number(m[2]), anio: Number(m[3]), sub: m[4] || null } : null;
 }
 
@@ -164,7 +165,7 @@ export class ConsultasClient {
     const destino = new URL(form.attr("action") || url, url);
     const cid = url.searchParams.get("cid");
     if (cid && !destino.searchParams.has("cid")) destino.searchParams.set("cid", cid);
-    if (destino.origin !== BASE || ![LISTA, CAUSA].includes(destino.pathname)) {
+    if (destino.origin !== BASE || ![LISTA, FAVORITOS, CAUSA].includes(destino.pathname)) {
       throw new PjnError("La página de Consultas cambió: el formulario apunta a otro lugar.");
     }
     return destino;
@@ -264,7 +265,32 @@ export class ConsultasClient {
     });
   }
 
-  /** Causas en trámite con última actuación desde `desde` (AAAA-MM-DD), la más nueva primero. */
+  /**
+   * Todas las causas en trámite de una de las dos listas de Consultas, que no
+   * coinciden: "Relacionados" (la arma el PJN) y "Favoritos" (la carga el
+   * abogado). `completo` es false si se leyeron menos causas que las que dice el PJN.
+   */
+  listaCompleta({ favoritos = false, maxPaginas = 60 } = {}) {
+    return this.#enOrden(async () => {
+      const { $, url } = await this.#pagina(favoritos ? FAVORITOS : LISTA);
+      const texto = limpio($("body").text());
+      const form = $('form[id$="tablaConsultaForm"]');
+      if (!form.length || !leerLista($).length) {
+        if (favoritos && /favoritos/i.test(texto)) return { causas: [], completo: true };
+        throw cambio($, "la lista de causas");
+      }
+      const total = Number(/total de (\d+)/i.exec(texto)?.[1]) || null;
+      const causas = [];
+      let estado = this.#estado($, url, form);
+      let n = 1;
+      for (; estado && n <= maxPaginas; estado = await this.#irAPagina(estado, ++n, ".pagination")) {
+        causas.push(...leerLista(estado.$pag).map(({ control_nota, ...c }) => c));
+      }
+      return { causas, completo: total ? causas.length >= total : !estado };
+    });
+  }
+
+  /** Causas en trámite de "Relacionados" con última actuación desde `desde` (AAAA-MM-DD), la más nueva primero. */
   causasConMovimiento(desde, { maxPaginas = 20 } = {}) {
     return this.#enOrden(async () => {
       let { $, url } = await this.#pagina(LISTA);
@@ -361,7 +387,12 @@ export class ConsultasClient {
       if (r.ingreso) r = await this.#pedir(u);
       const buf = Buffer.from(await r.res.arrayBuffer());
       if (buf.subarray(0, 5).toString() !== "%PDF-") {
-        throw new PjnError("El PJN no devolvió ese documento. Volvé a leer la causa para obtener un documento_id nuevo.");
+        const formato = (r.res.headers.get("content-type") || "").split(";")[0];
+        throw new PjnError(
+          formato && !/html/.test(formato)
+            ? `El documento no es un PDF (${formato}). Abrilo desde el portal.`
+            : "El PJN no devolvió ese documento. Volvé a leer la causa para obtener un documento_id nuevo.",
+        );
       }
       return buf;
     });
