@@ -43,8 +43,13 @@ URL https pública del PDF, o base64 para archivos muy chicos.
 
 ### Cómo se deja nota
 
-Solo los martes y viernes, hora de Buenos Aires. Los demás días el conector no arma la lista ni deja
-notas, aunque el PJN muestre causas habilitadas.
+Solo los martes y viernes que no sean feriado ni inhábiles judiciales, hora de Buenos Aires. Los demás
+días el conector no arma la lista ni deja notas, aunque el PJN muestre causas habilitadas.
+
+Ya conoce los feriados de fecha fija, Carnaval, Viernes Santo, la feria de enero y el 16 de noviembre.
+Lo que se publica durante el año (feria de invierno, asuetos de la Corte) se agrega en la variable
+opcional `DIAS_INHABILES`, por ejemplo `2027-12-24,2027-07-19/2027-07-30`. Entre el 10 y el 31 de julio,
+si la feria de invierno no está cargada, no deja notas.
 
 1. `preparar_notas` trae las causas que el PJN habilita en ese momento, con sus últimos movimientos.
 2. Abrís el enlace, marcás las causas y confirmás. Ninguna viene marcada. Sirve una vez y solo ese día.

@@ -7,17 +7,12 @@
 import crypto from "node:crypto";
 import { z } from "zod";
 import { CAMARAS, partesExpediente } from "./consultas.js";
-import { diaBsAs, idDeCausa } from "./lectura.js";
+import { diaBsAs, motivoSinNota } from "./dias.js";
+import { idDeCausa } from "./lectura.js";
 
 const TTL_MS = 2 * 60 * 60 * 1000; // 2 horas
 const MAX_LISTAS = 20;
 const MAX_DETALLE = 15; // causas con movimientos a la vista en la página
-
-// Regla del estudio: las notas se dejan solo los martes y viernes (hora de
-// Buenos Aires), aunque el PJN muestre causas habilitadas otros días.
-const DIAS_DE_NOTA = [2, 5];
-const SOLO_MARTES_Y_VIERNES = "Las notas se dejan solo los martes y viernes. Hoy no es día de nota.";
-export const esDiaDeNota = (t = Date.now()) => DIAS_DE_NOTA.includes(new Date(`${diaBsAs(t)}T12:00:00Z`).getUTCDay());
 
 // id → { creada, dia, causas, estado: "pendiente" | "en_curso" | "terminado", marcadas }
 const listas = new Map();
@@ -54,7 +49,8 @@ export function iniciarNotas(id, marcadas, { pjn, consultas }) {
   const l = listaNotas(id);
   if (!l) return { error: "El enlace venció o no existe. Pedile a Claude uno nuevo.", status: 404 };
   if (l.estado !== "pendiente") return { error: "Esta lista ya se usó. Pedile a Claude una nueva.", status: 409 };
-  if (!esDiaDeNota()) return { error: SOLO_MARTES_Y_VIERNES, status: 409 };
+  const motivo = motivoSinNota();
+  if (motivo) return { error: motivo, status: 409 };
   if (l.dia !== diaBsAs(Date.now())) return { error: "La lista es de otro día. Pedile a Claude una nueva.", status: 409 };
   const validas =
     Array.isArray(marcadas) && marcadas.length > 0 && new Set(marcadas).size === marcadas.length && marcadas.every((i) => Number.isInteger(i) && l.causas[i] && !l.causas[i].nota_hoy);
@@ -104,7 +100,7 @@ export function registrarNotas(server, { pjn, consultas, baseUrl, ok, wrap }) {
     {
       title: "Preparar lista para dejar nota",
       description:
-        "Solo martes y viernes, los días de nota. Trae las causas en las que el PJN permite dejar nota en este momento y arma una página para que el usuario marque en cuáles dejarla. " +
+        "Solo martes y viernes que no sean feriado ni inhábiles judiciales. Trae las causas en las que el PJN permite dejar nota en este momento y arma una página para que el usuario marque en cuáles dejarla. " +
         "NO deja ninguna nota: eso pasa solo cuando el usuario marca y confirma en el enlace. Mostrale un resumen y el enlace; " +
         "no abras ni completes esa página por él. El enlace sirve una vez, durante 2 horas y solo en el día. Después consultá estado_notas.",
       inputSchema: {
@@ -113,7 +109,8 @@ export function registrarNotas(server, { pjn, consultas, baseUrl, ok, wrap }) {
       annotations: { readOnlyHint: true },
     },
     wrap(async ({ dias = 7 }) => {
-      if (!esDiaDeNota()) return ok(SOLO_MARTES_Y_VIERNES);
+      const motivo = motivoSinNota();
+      if (motivo) return ok(motivo);
       const { causas, completo } = await consultas.causasParaNota();
       if (!causas.length) return ok("El PJN no muestra ninguna causa habilitada para dejar nota en este momento.");
       causas.sort((a, b) => ((a.ultima_actuacion || "") < (b.ultima_actuacion || "") ? 1 : -1));
@@ -187,6 +184,7 @@ button:disabled{background:#8c959f;cursor:default} #volver{background:#57606a;ma
 </style></head><body>
 <h1>¿En qué causas dejás nota?</h1>
 <p>Son las que el PJN habilita en este momento. La nota se deja a tu nombre solo en las que marques, y queda asentada en el expediente.</p>
+<p>Si la Corte dispuso un asueto para hoy, no confirmes: el conector puede no saberlo.</p>
 <div id="lista">${lista.causas.map(fila).join("\n")}</div>
 <div id="res" role="status"></div>
 <div class="pie"><button id="b" disabled>Marcá al menos una causa</button><button id="volver" hidden>Volver</button></div>

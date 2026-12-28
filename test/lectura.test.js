@@ -5,7 +5,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ConsultasClient, fechaIso, partesExpediente } from "../src/consultas.js";
 import { claveCausa } from "../src/lectura.js";
-import { crearListaNotas, esDiaDeNota, iniciarNotas, listaNotas, paginaNotas, resultadoNotas } from "../src/notas.js";
+import { diaBsAs, motivoSinNota, pascua } from "../src/dias.js";
+import { crearListaNotas, iniciarNotas, listaNotas, paginaNotas, resultadoNotas } from "../src/notas.js";
 import { buildServer } from "../src/tools.js";
 
 const VS = (v) => `<input type="hidden" name="javax.faces.ViewState" value="${v}">`;
@@ -278,11 +279,13 @@ test("nota: Claude no tiene ninguna herramienta que la deje", async () => {
   assert.deepEqual(nombres.sort(), ["estado_notas", "preparar_notas"]);
 });
 
+const sePuede = (d, extra = "") => motivoSinNota(Date.parse(`${d}T15:00:00Z`), extra) === null;
+
 test("nota: solo martes y viernes, con la fecha de Buenos Aires", async (t) => {
   const dias = ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02", "2027-01-03"];
-  assert.deepEqual(dias.map((d) => esDiaDeNota(Date.parse(`${d}T15:00:00Z`))), [false, true, false, false, true, false, false]);
-  assert.equal(esDiaDeNota(Date.parse("2026-12-30T02:00:00Z")), true, "martes 23 h en Buenos Aires");
-  assert.equal(esDiaDeNota(Date.parse("2026-12-29T02:00:00Z")), false, "lunes 23 h en Buenos Aires");
+  assert.deepEqual(dias.map((d) => sePuede(d)), [false, true, false, false, false, false, false]);
+  assert.equal(motivoSinNota(Date.parse("2026-12-30T02:00:00Z"), ""), null, "martes 23 h en Buenos Aires");
+  assert.match(motivoSinNota(Date.parse("2026-12-29T02:00:00Z"), ""), /martes y viernes/, "lunes 23 h en Buenos Aires");
 
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-28T15:00:00Z") });
   const sim = pjnConNotas();
@@ -298,4 +301,19 @@ test("nota: solo martes y viernes, con la fecha de Buenos Aires", async (t) => {
   await Promise.all([server.connect(a), c.connect(b)]);
   const lista = await c.callTool({ name: "preparar_notas", arguments: {} });
   assert.match(lista.content[0].text, /martes y viernes/);
+});
+
+test("nota: ni feriados ni inhábiles judiciales", () => {
+  assert.deepEqual([2026, 2027, 2028].map(pascua), ["2026-04-05", "2027-03-28", "2028-04-16"]);
+  // Todos martes o viernes: Año Nuevo, feria de enero, Carnaval, Viernes Santo, Malvinas, 25/5, 9/7, 16/11.
+  for (const d of ["2027-01-01", "2027-01-05", "2027-01-29", "2027-02-09", "2027-03-26", "2027-04-02", "2027-05-25", "2027-07-09", "2027-11-16"]) assert.ok(!sePuede(d), d);
+  for (const d of ["2027-02-02", "2027-02-12", "2027-03-30", "2027-06-18", "2027-08-03", "2027-12-07"]) assert.ok(sePuede(d), d);
+  // Feria de invierno: sin fechas cargadas no se deja; con fechas, solo se bloquea la feria.
+  assert.match(motivoSinNota(Date.parse("2027-07-13T15:00:00Z"), ""), /feria de invierno/);
+  assert.match(motivoSinNota(Date.parse("2027-07-13T15:00:00Z"), "2027-07-16"), /feria de invierno/, "un asueto suelto no es la feria");
+  const feria = "2027-12-24, 2027-07-19/2027-07-30";
+  assert.ok(sePuede("2027-07-13", feria) && !sePuede("2027-07-20", feria) && !sePuede("2027-07-30", feria));
+  assert.ok(!sePuede("2027-12-24", feria) && sePuede("2027-12-24"));
+  assert.throws(() => motivoSinNota(Date.parse("2026-12-28T15:00:00Z"), "24/12/2027"), /DIAS_INHABILES/);
+  assert.equal(diaBsAs(Date.parse("2026-12-29T02:00:00Z")), "2026-12-28");
 });

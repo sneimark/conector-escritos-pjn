@@ -12,11 +12,14 @@ import crypto from "node:crypto";
 import express from "express";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { motivoSinNota } from "./dias.js";
 import { PjnClient, PORTAL } from "./pjn.js";
 import { ConsultasClient } from "./consultas.js";
 import { buildServer } from "./tools.js";
 import { iniciarNotas, listaNotas, paginaNotas, resultadoNotas } from "./notas.js";
 import { guardarArchivo, paginaSubida, estadoSubida } from "./uploads.js";
+
+motivoSinNota(); // avisa al arrancar si DIAS_INHABILES está mal escrita
 
 const cuenta = { usuario: process.env.PJN_USUARIO, password: process.env.PJN_PASSWORD };
 const pjn = new PjnClient(cuenta); // Escritos

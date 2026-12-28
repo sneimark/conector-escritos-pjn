@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { extractText, getDocumentProxy } from "unpdf";
+import { diaBsAs } from "./dias.js";
 import { PjnError } from "./pjn.js";
 import { CAMARAS, partesExpediente } from "./consultas.js";
 
@@ -10,9 +11,6 @@ const MAX_DETALLE = 15; // causas que `novedades` abre por llamada
 const MAX_EVENTOS_PAGINAS = 15;
 
 const FECHA = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Usá AAAA-MM-DD.");
-
-/** Fecha AAAA-MM-DD en Buenos Aires. */
-export const diaBsAs = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" });
 
 /** Número comparable entre Consultas ("COM 001234/2025") y el portal ("COM 1234/2025"). */
 export function claveCausa(s) {

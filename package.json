@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node src/server.js",
     "stdio": "node src/server.js --stdio",
-    "check": "node --check src/server.js && node --check src/pjn.js && node --check src/tools.js && node --check src/uploads.js && node --check src/consultas.js && node --check src/lectura.js && node --check src/notas.js",
+    "check": "node --check src/server.js && node --check src/pjn.js && node --check src/tools.js && node --check src/uploads.js && node --check src/consultas.js && node --check src/lectura.js && node --check src/notas.js && node --check src/dias.js",
     "test": "node --test test/*.test.js"
   },
   "engines": {
