@@ -13,7 +13,15 @@ export const API_BASE = "https://escritos.pjn.gov.ar/api";
 export const CLIENT_ID = "pjn-escritos";
 export const REDIRECT_URI = "https://escritos.pjn.gov.ar/auth/callback";
 
-const UA =
+// La portada del portal ("Entradas") usa el mismo SSO con otro cliente público
+// y otra API. De ahí salen los despachos y notificaciones más recientes.
+export const PORTAL = {
+  clientId: "pjn-portal",
+  redirectUri: "https://portalpjn.pjn.gov.ar/auth/callback",
+  apiBase: "https://api.pjn.gov.ar",
+};
+
+export const UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 
 export const BANDEJAS = [
@@ -91,17 +99,50 @@ function decodeHtml(s) {
     .replace(/&gt;/g, ">");
 }
 
+/** Arma el envío del formulario de ingreso del SSO (Keycloak). */
+export function formularioIngreso(html, status, { usuario, password }) {
+  const formMatch = /<form[^>]*id="kc-form-login"[^>]*>([\s\S]*?)<\/form>/i.exec(html) ||
+    /<form[^>]*>([\s\S]*?)<\/form>/i.exec(html);
+  const actionMatch = /<form[^>]*action="([^"]+)"/i.exec(formMatch ? formMatch[0] : html);
+  if (!actionMatch) {
+    throw new PjnError(`No se encontró el formulario de ingreso del SSO del PJN (HTTP ${status}).`);
+  }
+  const body = new URLSearchParams();
+  for (const m of (formMatch ? formMatch[1] : "").matchAll(/<input[^>]*type="hidden"[^>]*>/gi)) {
+    const name = /name="([^"]+)"/i.exec(m[0]);
+    const value = /value="([^"]*)"/i.exec(m[0]);
+    if (name) body.set(name[1], value ? decodeHtml(value[1]) : "");
+  }
+  body.set("username", usuario);
+  body.set("password", password);
+  body.set("credentialId", body.get("credentialId") ?? "");
+  return { action: decodeHtml(actionMatch[1]), body };
+}
+
+/** Error legible cuando el SSO vuelve a mostrar el ingreso en vez de dejar pasar. */
+export function errorIngreso(html) {
+  const err = /class="[^"]*(?:kc-feedback-text|alert-error|pf-c-alert__title)[^"]*"[^>]*>([^<]+)</i.exec(html);
+  return new PjnError(
+    "El PJN no aceptó el inicio de sesión" +
+      (err ? `: ${decodeHtml(err[1]).trim()}` : ". Revisá CUIT y contraseña, o entrá una vez al portal por si pide cambiar la clave o aceptar algo."),
+    401,
+  );
+}
+
 function b64url(buf) {
   return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 export class PjnClient {
-  constructor({ usuario, password }) {
+  constructor({ usuario, password, clientId = CLIENT_ID, redirectUri = REDIRECT_URI, apiBase = API_BASE }) {
     if (!usuario || !password) {
       throw new Error("Faltan PJN_USUARIO y PJN_PASSWORD en las variables de entorno.");
     }
     this.usuario = String(usuario).replace(/\D/g, "");
     this.password = password;
+    this.clientId = clientId;
+    this.redirectUri = redirectUri;
+    this.apiBase = apiBase;
     this.token = null; // { access_token, refresh_token, expires_at, refresh_expires_at }
     this.loginPromise = null;
     this.camaras = null;
@@ -116,8 +157,8 @@ export class PjnClient {
     const state = b64url(crypto.randomBytes(16));
     const authUrl = new URL(`${SSO_BASE}/auth`);
     authUrl.search = new URLSearchParams({
-      client_id: CLIENT_ID,
-      redirect_uri: REDIRECT_URI,
+      client_id: this.clientId,
+      redirect_uri: this.redirectUri,
       response_type: "code",
       scope: "openid",
       state,
@@ -128,22 +169,7 @@ export class PjnClient {
     let res = await fetch(authUrl, { headers: { "User-Agent": UA }, redirect: "manual" });
     jar.store(res);
     const html = await res.text();
-    const formMatch = /<form[^>]*id="kc-form-login"[^>]*>([\s\S]*?)<\/form>/i.exec(html) ||
-      /<form[^>]*>([\s\S]*?)<\/form>/i.exec(html);
-    const actionMatch = /<form[^>]*action="([^"]+)"/i.exec(formMatch ? formMatch[0] : html);
-    if (!actionMatch) {
-      throw new PjnError(`No se encontró el formulario de ingreso del SSO del PJN (HTTP ${res.status}).`);
-    }
-    const action = decodeHtml(actionMatch[1]);
-    const body = new URLSearchParams();
-    for (const m of (formMatch ? formMatch[1] : "").matchAll(/<input[^>]*type="hidden"[^>]*>/gi)) {
-      const name = /name="([^"]+)"/i.exec(m[0]);
-      const value = /value="([^"]*)"/i.exec(m[0]);
-      if (name) body.set(name[1], value ? decodeHtml(value[1]) : "");
-    }
-    body.set("username", this.usuario);
-    body.set("password", this.password);
-    body.set("credentialId", body.get("credentialId") ?? "");
+    const { action, body } = formularioIngreso(html, res.status, this);
 
     res = await fetch(action, {
       method: "POST",
@@ -157,14 +183,8 @@ export class PjnClient {
     });
     jar.store(res);
     const location = res.headers.get("location");
-    if (!location || !location.startsWith(REDIRECT_URI)) {
-      const text = await res.text().catch(() => "");
-      const err = /class="[^"]*(?:kc-feedback-text|alert-error|pf-c-alert__title)[^"]*"[^>]*>([^<]+)</i.exec(text);
-      throw new PjnError(
-        "El PJN no aceptó el inicio de sesión" +
-          (err ? `: ${decodeHtml(err[1]).trim()}` : ". Revisá CUIT y contraseña, o entrá una vez al portal por si pide cambiar la clave o aceptar algo."),
-        401,
-      );
+    if (!location || !location.startsWith(this.redirectUri)) {
+      throw errorIngreso(await res.text().catch(() => ""));
     }
     const cb = new URL(location);
     if (cb.searchParams.get("state") !== state) throw new PjnError("Respuesta del SSO inválida (state).");
@@ -173,9 +193,9 @@ export class PjnClient {
 
     await this.#tokenRequest({
       grant_type: "authorization_code",
-      client_id: CLIENT_ID,
+      client_id: this.clientId,
       code,
-      redirect_uri: REDIRECT_URI,
+      redirect_uri: this.redirectUri,
       code_verifier: verifier,
     });
   }
@@ -211,7 +231,7 @@ export class PjnClient {
         try {
           await this.#tokenRequest({
             grant_type: "refresh_token",
-            client_id: CLIENT_ID,
+            client_id: this.clientId,
             refresh_token: this.token.refresh_token,
           });
           return;
@@ -236,7 +256,7 @@ export class PjnClient {
     if (/\/escritos\/(enviarBorrador|enviarToAutorizador)\b/.test(path)) {
       throw new PjnError("Este conector no puede presentar escritos. Presentalo desde el Sistema de Escritos del PJN.");
     }
-    const url = new URL(API_BASE + path);
+    const url = new URL(this.apiBase + path);
     if (query) {
       for (const [k, v] of Object.entries(query)) {
         if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));

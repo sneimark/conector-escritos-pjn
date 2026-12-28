@@ -12,14 +12,18 @@ import crypto from "node:crypto";
 import express from "express";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { PjnClient } from "./pjn.js";
+import { PjnClient, PORTAL } from "./pjn.js";
+import { ConsultasClient } from "./consultas.js";
 import { buildServer } from "./tools.js";
 import { guardarArchivo, paginaSubida, estadoSubida } from "./uploads.js";
 
-const pjn = new PjnClient({ usuario: process.env.PJN_USUARIO, password: process.env.PJN_PASSWORD });
+const cuenta = { usuario: process.env.PJN_USUARIO, password: process.env.PJN_PASSWORD };
+const pjn = new PjnClient(cuenta); // Escritos
+const portal = new PjnClient({ ...cuenta, ...PORTAL }); // "Entradas" del portal
+const consultas = new ConsultasClient(cuenta); // expedientes
 
 if (process.argv.includes("--stdio")) {
-  const server = buildServer(pjn, { baseUrl: null });
+  const server = buildServer(pjn, { baseUrl: null, portal, consultas });
   await server.connect(new StdioServerTransport());
 } else {
   const secret = process.env.MCP_SECRET;
@@ -66,7 +70,7 @@ if (process.argv.includes("--stdio")) {
 
   app.post("/mcp/:secret", async (req, res) => {
     if (!secretOk(req.params.secret)) return res.status(404).end();
-    const server = buildServer(pjn, { baseUrl: baseUrlDe(req) });
+    const server = buildServer(pjn, { baseUrl: baseUrlDe(req), portal, consultas });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on("close", () => {
       transport.close();

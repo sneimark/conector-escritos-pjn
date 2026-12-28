@@ -1,10 +1,12 @@
-# Conector de Escritos del PJN para Claude
+# Conector del PJN para Claude
 
-Conector MCP para el **Sistema de Escritos Web del Poder Judicial de la Nación**
-(escritos.pjn.gov.ar), la misma app que se abre desde el portal PJN → "Escritos".
+Conector MCP para el portal del **Poder Judicial de la Nación**: lee tus expedientes
+(scw.pjn.gov.ar, "Consultas") y trabaja con el Sistema de Escritos Web (escritos.pjn.gov.ar).
 
 Permite que Claude:
 
+- **Lea tus causas en vivo**: actuaciones, texto de los despachos y escritos, y novedades de todas
+  las causas en trámite. No deja nota y no abre cédulas sin tu ok.
 - **Vea tu bandeja de escritos** y su estado: presentados y *pendientes de despacho*
   ("En dependencia"), ya *gestionados/despachados*, borradores y archivados.
 - **Deje cargados como borrador** los escritos en PDF que le pases. **El conector no puede presentar
@@ -14,6 +16,9 @@ Permite que Claude:
 
 | Herramienta | Qué hace | ¿Modifica algo? |
 |---|---|---|
+| `leer_expediente` | Carátula, situación y actuaciones de una causa, desde una fecha si se quiere. | No |
+| `leer_documento` | Texto de un despacho o escrito (o el PDF, si es una imagen). Para cédulas pide tu ok. | No |
+| `novedades` | Causas en trámite con movimiento desde una fecha, y qué se movió en cada una. | No |
 | `consultar_escritos` | Lista la bandeja con estado, expediente, dependencia y fechas. Filtros por estado, fechas, expediente. | No |
 | `ver_escrito` | Detalle de un escrito. | No |
 | `descargar_escrito_pdf` | Baja el PDF de un escrito. | No |
@@ -23,7 +28,7 @@ Permite que Claude:
 | `estado_subida` | Indica si ya subiste el PDF de ese enlace. | No |
 | `crear_borrador` | Sube los PDF y guarda el escrito como **borrador** en "Mis borradores". No lo presenta. | Crea un borrador (se puede borrar) |
 | `borrar_borrador` | Borra un borrador no presentado. | Borra un borrador |
-| `estado_conexion` | Prueba el login y muestra tus permisos (firma, autorizados). | No |
+| `estado_conexion` | Prueba el ingreso a Escritos, Consultas y el portal, y muestra tus permisos (firma, autorizados). | No |
 
 ### Cómo se pasan los PDF
 
@@ -40,6 +45,10 @@ URL https pública del PDF, o base64 para archivos muy chicos.
 
 No hay ninguna herramienta para presentar, y el código rechaza cualquier pedido a los endpoints de
 envío del PJN (`/escritos/enviarBorrador` y `/escritos/enviarToAutorizador`).
+
+## Pruebas
+
+`npm test` corre las pruebas con páginas simuladas (datos inventados), sin conectarse al PJN.
 
 ## Instalación
 
@@ -101,10 +110,18 @@ Primera prueba: pedile a Claude "usá estado_conexion del conector de escritos".
   que la página web (código de autorización + PKCE) y renueva el token solo.
 - Usa la API REST de la app: `/api/escritos`, `/api/expedientes`, `/api/destinatarios/{id}`,
   `/api/tipos-escrito`, `/api/adjuntos` y `/api/escritos/ingresar` (solo como borrador).
+- Las novedades salen de "Entradas" del portal (`api.pjn.gov.ar/eventos`, despachos y notificaciones)
+  más la lista de Consultas ordenada por última actuación, que incluye pases y escritos agregados.
+- Consultas no tiene API: el conector navega las páginas (`src/consultas.js`), de a una operación por
+  vez y con una pausa entre pedidos para no cargar el sitio.
 - Límites de la app: PDF hasta 20 MB por archivo, descripción hasta 180 caracteres.
 
 ## Limitaciones conocidas
 
+- Lectura: solo causas del PJN en trámite vinculadas a tu usuario; no incluye JUSCABA, la solapa
+  "Autorizado NE", intervinientes, vinculados ni actuaciones "históricas".
+- El PJN anunció una versión nueva de Consultas. Cuando reemplace a la actual, hay que adaptar la lectura.
+- Si el PJN vuelve obligatoria la verificación en dos pasos, el ingreso automático deja de funcionar.
 - Dependencias que exigen "voces" en los adjuntos: no soportadas todavía (el conector avisa).
 - Envío a un autorizador: no incluido.
 - Si el PJN pide cambiar la contraseña o aceptar algo al ingresar, el login automático falla

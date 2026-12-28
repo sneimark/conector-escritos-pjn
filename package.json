@@ -1,19 +1,26 @@
 {
   "name": "conector-escritos-pjn",
-  "version": "0.1.0",
-  "description": "Conector MCP para consultar y presentar escritos en el Sistema de Escritos Web del PJN (escritos.pjn.gov.ar)",
+  "version": "0.2.0",
+  "description": "Conector MCP para leer expedientes y novedades del PJN, consultar la bandeja de escritos y dejar borradores",
   "type": "module",
   "main": "src/server.js",
-  "bin": { "conector-escritos-pjn": "src/server.js" },
+  "bin": {
+    "conector-escritos-pjn": "src/server.js"
+  },
   "scripts": {
     "start": "node src/server.js",
     "stdio": "node src/server.js --stdio",
-    "check": "node --check src/server.js && node --check src/pjn.js && node --check src/tools.js && node --check src/uploads.js"
+    "check": "node --check src/server.js && node --check src/pjn.js && node --check src/tools.js && node --check src/uploads.js && node --check src/consultas.js && node --check src/lectura.js",
+    "test": "node --test test/*.test.js"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
+    "cheerio": "^1.2.0",
     "express": "^5.1.0",
+    "unpdf": "^1.9.1",
     "zod": "^3.25.0"
   },
   "license": "UNLICENSED",
