@@ -19,7 +19,8 @@ Permite que Claude:
 |---|---|---|
 | `leer_expediente` | Carátula, situación y actuaciones de una causa, desde una fecha si se quiere. | No |
 | `leer_documento` | Texto de un despacho, escrito o cédula agregada a la causa (o el PDF, si es una imagen). | No |
-| `novedades` | Causas en trámite con movimiento desde una fecha, y qué se movió en cada una. | No |
+| `novedades` | Causas en trámite con movimiento desde una fecha, y qué se movió en cada una. Primero las de Favoritos. | No |
+| `nuevos_en_relacionados` | Causas de Relacionados que no están en Favoritos y no se avisaron antes. El conector no guarda datos: Claude recuerda las ya avisadas. | No |
 | `preparar_notas` | Lista las causas habilitadas para dejar nota y da un enlace para que las marques. | No, hasta que confirmás en la página |
 | `estado_notas` | En qué causas quedó la nota, comprobado en el expediente. | No |
 | `consultar_escritos` | Lista la bandeja con estado, expediente, dependencia y fechas. Filtros por estado, fechas, expediente. | No |

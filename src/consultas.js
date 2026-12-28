@@ -266,15 +266,34 @@ export class ConsultasClient {
   }
 
   /**
-   * Causas en trámite con última actuación desde `desde` (AAAA-MM-DD), la más
-   * nueva primero. Consultas tiene dos listas que no coinciden: "Relacionados"
-   * y "Favoritos" (donde puede haber causas en las que no figura como letrado).
+   * Todas las causas en trámite de una de las dos listas de Consultas, que no
+   * coinciden: "Relacionados" (la arma el PJN) y "Favoritos" (la carga el
+   * abogado). `completo` es false si se leyeron menos causas que las que dice el PJN.
    */
-  causasConMovimiento(desde, { favoritos = false, maxPaginas = 20 } = {}) {
+  listaCompleta({ favoritos = false, maxPaginas = 60 } = {}) {
     return this.#enOrden(async () => {
-      let { $, url } = await this.#pagina(favoritos ? FAVORITOS : LISTA);
-      // Sin favoritos no hay lista que ordenar.
-      if (favoritos && !leerLista($).length && /favoritos/i.test($("body").text())) return { causas: [], completo: true, vacia: true };
+      const { $, url } = await this.#pagina(favoritos ? FAVORITOS : LISTA);
+      const texto = limpio($("body").text());
+      const form = $('form[id$="tablaConsultaForm"]');
+      if (!form.length || !leerLista($).length) {
+        if (favoritos && /favoritos/i.test(texto)) return { causas: [], completo: true };
+        throw cambio($, "la lista de causas");
+      }
+      const total = Number(/total de (\d+)/i.exec(texto)?.[1]) || null;
+      const causas = [];
+      let estado = this.#estado($, url, form);
+      let n = 1;
+      for (; estado && n <= maxPaginas; estado = await this.#irAPagina(estado, ++n, ".pagination")) {
+        causas.push(...leerLista(estado.$pag).map(({ control_nota, ...c }) => c));
+      }
+      return { causas, completo: total ? causas.length >= total : !estado };
+    });
+  }
+
+  /** Causas en trámite de "Relacionados" con última actuación desde `desde` (AAAA-MM-DD), la más nueva primero. */
+  causasConMovimiento(desde, { maxPaginas = 20 } = {}) {
+    return this.#enOrden(async () => {
+      let { $, url } = await this.#pagina(LISTA);
       const orden = $('form[id$="order_by_form"]');
       const combo = orden.find("select").filter((_, s) => $(s).find('option[value="FECHA"]').length > 0);
       const boton = orden.find("a").filter((_, a) => limpio($(a).text()) === "Ordenar");

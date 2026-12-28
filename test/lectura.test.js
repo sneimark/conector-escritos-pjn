@@ -55,7 +55,7 @@ function pdf() {
   return Buffer.from(s);
 }
 
-function pjnSimulado({ sinFavoritos = false } = {}) {
+function pjnSimulado({ sinFavoritos = false, masFavoritos = false } = {}) {
   const pedidos = [];
   let sesion = false;
   const html = (b, headers = {}) => new Response(b, { status: 200, headers });
@@ -89,7 +89,7 @@ function pjnSimulado({ sinFavoritos = false } = {}) {
     if (u.pathname === "/scw/consultaListaFavoritos.seam") {
       const propia = (h) => h.replaceAll("consultaListaRelacionados", "consultaListaFavoritos");
       if (sinFavoritos) return html("<body>Lista de Expedientes Favoritos</body>");
-      return html(propia(paginaLista(o.method === "GET" ? [["CIV 000001/2020", "1/02/2020"]] : [["COM 001234/2025", "28/12/2026"], ["CSJ 004321/2014-00", "28/12/2026"], ["CIV 000001/2020", "1/02/2020"]], [])));
+      return html(propia(paginaLista([["COM 001234/2025", "28/12/2026"], ["CSJ 004321/2014-00", "28/12/2026"], ["CIV 000001/2020", "1/02/2020"]], []) + (masFavoritos ? "total de 99" : "")));
     }
     if (u.pathname === "/scw/consultaNovedad.seam") return redir("http://scw.pjn.gov.ar/scw/expediente.seam?cid=7");
     if (u.pathname === "/scw/expediente.seam") {
@@ -181,6 +181,8 @@ test("herramientas: expediente, documento y cédula agregada", async () => {
 test("novedades: junta las dos fuentes y avisa si una falla", async () => {
   const items = [{ fechaAccion: Date.parse("2026-12-28T14:00:00Z"), link: { url: "/scw/consultaNovedad.seam?idCamara=2&eid=77" }, payload: { claveExpediente: "CAF 77/2016/CA1", caratulaExpediente: "X", tipoEvento: "despacho" } }];
   const r = await (await mcp(pjnSimulado(), { eventos: { items, hasNext: false } }))("novedades", { desde: "2026-12-27" });
+  assert.deepEqual(r.json.causas.map((c) => !!c.fuera_de_favoritos), [false, false, true], "primero las de Favoritos");
+  assert.equal(r.json.causas[2].idExpediente, 77);
   assert.equal(r.json.total, 3, "la causa que solo está en Favoritos aparece, y la repetida una vez");
   assert.equal(r.json.avisos, undefined);
   assert.ok(r.json.causas.some((c) => c.expediente === "CSJ 004321/2014-00" && c.actuaciones));
@@ -197,6 +199,21 @@ test("novedades: junta las dos fuentes y avisa si una falla", async () => {
   const f = await (await mcp(pjnSimulado(), { eventos: new Error("caído") }))("novedades", { desde: "2026-12-27" });
   assert.equal(f.json.total, 3);
   assert.match(f.json.avisos[0], /caído/);
+});
+
+test("nuevos_en_relacionados: avisa solo lo que no está en Favoritos ni se avisó antes", async () => {
+  const usar = await mcp(pjnSimulado());
+  const primera = (await usar("nuevos_en_relacionados", {})).json;
+  assert.deepEqual(primera.punto_de_partida, ["CIV 5/2021"], "recorre todas las páginas y descarta las de Favoritos");
+  assert.equal(primera.nuevas, undefined);
+  const igual = (await usar("nuevos_en_relacionados", { conocidas: primera.punto_de_partida })).json;
+  assert.deepEqual(igual.nuevas, []);
+  assert.equal(igual.punto_de_partida, undefined);
+  const nueva = (await usar("nuevos_en_relacionados", { conocidas: ["CIV 000009/2019"] })).json;
+  assert.equal(nueva.nuevas[0].expediente, "CIV 000005/2021");
+  assert.deepEqual(nueva.punto_de_partida, ["CIV 9/2019", "CIV 5/2021"]);
+  assert.match((await (await mcp(pjnSimulado({ masFavoritos: true })))("nuevos_en_relacionados", {})).texto, /completas/);
+  assert.match((await (await mcp(pjnSimulado({ sinFavoritos: true })))("nuevos_en_relacionados", {})).texto, /vacía/);
 });
 
 // ---------- Dejar nota ----------

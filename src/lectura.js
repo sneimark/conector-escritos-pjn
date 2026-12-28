@@ -176,7 +176,8 @@ export function registrarLectura(server, { pjn, portal, consultas, ok, wrap }) {
       title: "Novedades de todas las causas",
       description:
         "Lista las causas en trámite con movimiento desde una fecha, combinando 'Entradas' del portal (despachos y notificaciones) y la lista " +
-        "de Consultas (Relacionados y Favoritos) por última actuación, que incluye pases y escritos agregados. Con detallar=true (default) trae además qué se movió en " +
+        "de Consultas (Relacionados y Favoritos) por última actuación, que incluye pases y escritos agregados. Primero van las de Favoritos, que es la lista de trabajo del abogado; las demás " +
+        "llevan fuera_de_favoritos=true. Con detallar=true (default) trae además qué se movió en " +
         `cada una, hasta ${MAX_DETALLE} causas por llamada. Para una causa concreta usá leer_expediente. ` +
         "De las causas que no están en Relacionados ni en Favoritos solo se ven despachos y notificaciones. No incluye causas de la Ciudad (JUSCABA).",
       inputSchema: {
@@ -192,7 +193,7 @@ export function registrarLectura(server, { pjn, portal, consultas, ok, wrap }) {
       const [ev, li, fa] = await Promise.allSettled([
         eventosDesde(portal, desde),
         consultas.causasConMovimiento(desde),
-        consultas.causasConMovimiento(desde, { favoritos: true }),
+        consultas.listaCompleta({ favoritos: true }),
       ]);
       if ([ev, li, fa].every((r) => r.status === "rejected")) throw li.reason;
       if (ev.status === "rejected") avisos.push(`No pude leer "Entradas" del portal: ${ev.reason?.message}`);
@@ -200,11 +201,13 @@ export function registrarLectura(server, { pjn, portal, consultas, ok, wrap }) {
       if (li.status === "rejected") avisos.push(`No pude leer la lista de Consultas, así que pueden faltar pases y escritos agregados: ${li.reason?.message}`);
       else if (!li.value.completo) avisos.push("La lista de Consultas quedó incompleta; achicá el período.");
       if (fa.status === "rejected") avisos.push(`No pude leer tus Favoritos de Consultas, así que pueden faltar causas: ${fa.reason?.message}`);
-      else if (fa.value.vacia) avisos.push("Tu lista de Favoritos de Consultas figura vacía.");
-      else if (!fa.value.completo) avisos.push("La lista de Favoritos quedó incompleta; achicá el período.");
+      else if (!fa.value.causas.length) avisos.push("Tu lista de Favoritos de Consultas figura vacía.");
+      else if (!fa.value.completo) avisos.push("No pude leer completa tu lista de Favoritos, así que pueden faltar causas.");
 
+      const favoritas = fa.value?.causas || [];
+      const clavesFavoritas = new Set(favoritas.map((c) => claveSinRecurso(c.expediente)));
       const causas = new Map();
-      for (const c of [...(li.value?.causas || []), ...(fa.value?.causas || [])]) {
+      for (const c of [...favoritas.filter((c) => c.ultima_actuacion >= desde), ...(li.value?.causas || [])]) {
         const k = claveSinRecurso(c.expediente);
         if (!causas.has(k)) causas.set(k, { ...c, entradas: [] });
       }
@@ -215,7 +218,13 @@ export function registrarLectura(server, { pjn, portal, consultas, ok, wrap }) {
         c.entradas.push({ tipo: e.tipo, fecha: e.fecha });
         causas.set(k, c);
       }
-      const lista = [...causas.values()].sort((a, b) => (a.ultima_actuacion < b.ultima_actuacion ? 1 : -1));
+      // Con Favoritos leída a medias no se puede afirmar que una causa no esté.
+      if (favoritas.length && fa.value.completo) {
+        for (const [k, c] of causas) if (!clavesFavoritas.has(k)) c.fuera_de_favoritos = true;
+      }
+      const lista = [...causas.values()].sort(
+        (a, b) => Number(!!a.fuera_de_favoritos) - Number(!!b.fuera_de_favoritos) || b.ultima_actuacion.localeCompare(a.ultima_actuacion),
+      );
 
       const repetidas = new Set();
       if (detallar) {
@@ -248,6 +257,50 @@ export function registrarLectura(server, { pjn, portal, consultas, ok, wrap }) {
       }
       const causasFinal = (detallar ? lista.slice(saltear) : lista).filter((c) => !repetidas.has(c));
       return ok({ desde, total: lista.length - repetidas.size, ...(avisos.length ? { avisos } : {}), causas: causasFinal });
+    }),
+  );
+
+  server.registerTool(
+    "nuevos_en_relacionados",
+    {
+      title: "Expedientes nuevos que no están en Favoritos",
+      description:
+        "Compara las dos listas de Consultas y dice qué causas en trámite están en Relacionados y no en Favoritos. El conector no guarda datos: " +
+        "para saber cuáles son nuevas, pasá en 'conocidas' el punto_de_partida de la vez anterior (guardalo donde recuerdes cosas del usuario, en privado). " +
+        "Sin 'conocidas' no hay nuevas: devuelve el primer punto de partida. No agrega nada a Favoritos: eso lo hace el usuario en el PJN.",
+      inputSchema: {
+        conocidas: z.array(z.string()).max(2000).optional().describe('Números de las causas ya avisadas, ej. ["CIV 1234/2025"].'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    wrap(async ({ conocidas }) => {
+      const [rel, fav] = await Promise.all([consultas.listaCompleta(), consultas.listaCompleta({ favoritos: true })]);
+      if (!fav.causas.length) throw new PjnError("Tu lista de Favoritos de Consultas figura vacía: no hay con qué comparar.");
+      // Con una lista a medias, una causa vieja parecería nueva o una nueva se perdería.
+      if (!rel.completo || !fav.completo) throw new PjnError("No pude leer completas las dos listas de Consultas. Probá de nuevo en un rato.");
+      const favoritas = new Set(fav.causas.map((c) => claveSinRecurso(c.expediente)));
+      const afuera = new Map();
+      for (const c of rel.causas) {
+        const k = claveSinRecurso(c.expediente);
+        if (!favoritas.has(k) && !afuera.has(k)) afuera.set(k, c);
+      }
+      const vistas = new Set((conocidas || []).map(claveSinRecurso));
+      const nuevas = conocidas ? [...afuera].filter(([k]) => !vistas.has(k)) : [];
+      return ok({
+        en_relacionados: rel.causas.length,
+        en_favoritos: fav.causas.length,
+        fuera_de_favoritos: afuera.size,
+        ...(conocidas
+          ? {
+              nuevas: nuevas.map(([k, c]) => {
+                // Un incidente de una causa que ya sigue se entiende mejor si se dice.
+                const principal = k.split("/").slice(0, 2).join("/");
+                return { ...c, ...(principal !== k && favoritas.has(principal) ? { principal_en_favoritos: principal } : {}) };
+              }),
+            }
+          : {}),
+        ...(!conocidas || nuevas.length ? { punto_de_partida: [...new Set([...vistas, ...afuera.keys()])] } : {}),
+      });
     }),
   );
 }
