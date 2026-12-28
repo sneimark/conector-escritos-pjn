@@ -80,7 +80,7 @@ function pjnSimulado({ sinFavoritos = false, masFavoritos = false } = {}) {
     if (!sesion || !(o.headers.Cookie || "").includes("JSESSIONID=s1")) return redir("https://sso.pjn.gov.ar/auth");
     if (u.pathname === "/scw/home.seam") return html("portada");
     if (u.pathname === "/scw/consultaListaRelacionados.seam") {
-      if (o.method === "GET") return html(paginaLista([["CIV 000001/2020", "1/02/2020"]], [2]));
+      if (o.method === "GET") return html(paginaLista([["CIV 000001/2020", "1/02/2020"], ["COM 000333", "3/04/2001"]], [2]) + "total de 3");
       if (body.get("javax.faces.partial.ajax")) return html(parcial(tablaLista([["CIV 000005/2021", "20/12/2026"]], [1]), "v3"));
       assert.equal(body.get("a:order_by_form:camara"), "FECHA");
       assert.equal(body.get("a:order_by_form:j_9"), "a:order_by_form:j_9");
@@ -205,15 +205,15 @@ test("novedades: junta las dos fuentes y avisa si una falla", async () => {
 test("nuevos_en_relacionados: avisa solo lo que no está en Favoritos ni se avisó antes", async () => {
   const usar = await mcp(pjnSimulado());
   const primera = (await usar("nuevos_en_relacionados", {})).json;
-  assert.deepEqual(primera.punto_de_partida, ["CIV 5/2021"], "recorre todas las páginas y descarta las de Favoritos");
+  assert.deepEqual(primera.punto_de_partida, ["COM 333", "CIV 5/2021"], "recorre todas las páginas y descarta las de Favoritos");
   assert.equal(primera.nuevas, undefined);
   const igual = (await usar("nuevos_en_relacionados", { conocidas: primera.punto_de_partida })).json;
   assert.deepEqual(igual.nuevas, []);
   assert.equal(igual.punto_de_partida, undefined);
-  const nueva = (await usar("nuevos_en_relacionados", { conocidas: ["CIV 000009/2019"] })).json;
+  const nueva = (await usar("nuevos_en_relacionados", { conocidas: ["CIV 000009/2019", "COM 000333"] })).json;
   assert.equal(nueva.nuevas[0].expediente, "CIV 000005/2021");
-  assert.deepEqual(nueva.punto_de_partida, ["CIV 9/2019", "CIV 5/2021"]);
-  assert.match((await (await mcp(pjnSimulado({ masFavoritos: true })))("nuevos_en_relacionados", {})).texto, /completas/);
+  assert.deepEqual(nueva.punto_de_partida, ["CIV 9/2019", "COM 333", "CIV 5/2021"]);
+  assert.match((await (await mcp(pjnSimulado({ masFavoritos: true })))("nuevos_en_relacionados", {})).texto, /Favoritos: leí 3 de 99/);
   assert.match((await (await mcp(pjnSimulado({ sinFavoritos: true })))("nuevos_en_relacionados", {})).texto, /vacía/);
 });
 
@@ -225,7 +225,7 @@ const HOY_AR = HOY.split("-").reverse().join("/");
 
 /** PJN simulado con el filtro "Dejar nota". `fallar`: la confirmación no deja la nota. */
 function pjnConNotas({ fallar = false, rechazar = null } = {}) {
-  const causas = [["CIV 000010/2020", "UNO"], ["COM 000020/2021", "DOS"], ["CCF 000030/2022", "TRES"]];
+  const causas = [["CIV 000010/2020", "UNO"], ["COM 000020/2021", "DOS"], ["CCF 000030/2022", "TRES"], ["COM 000040", "SIN AÑO"]];
   const notas = new Map(); // eid → cantidad
   const confirmadas = [];
   let elegida = null;
@@ -274,7 +274,7 @@ test("nota: listar no deja ninguna y se deja solo en las marcadas", async (t) =>
   t.mock.timers.enable({ apis: ["Date"], now: MARTES });
   const sim = pjnConNotas();
   const { id, consultas, causas } = await listaDe(sim);
-  assert.equal(causas.length, 3);
+  assert.equal(causas.length, 4);
   assert.deepEqual(sim.confirmadas, []);
   assert.equal(iniciarNotas(id, [], { pjn: sim.pjn, consultas }).status, 400);
   assert.equal(iniciarNotas(id, [7], { pjn: sim.pjn, consultas }).status, 400);

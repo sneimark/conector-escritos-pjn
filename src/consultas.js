@@ -268,7 +268,8 @@ export class ConsultasClient {
   /**
    * Todas las causas en trámite de una de las dos listas de Consultas, que no
    * coinciden: "Relacionados" (la arma el PJN) y "Favoritos" (la carga el
-   * abogado). `completo` es false si se leyeron menos causas que las que dice el PJN.
+   * abogado). `total` es la cantidad que informa el PJN (null si no la muestra);
+   * `completo` es false si se leyeron menos.
    */
   listaCompleta({ favoritos = false, maxPaginas = 60 } = {}) {
     return this.#enOrden(async () => {
@@ -286,7 +287,7 @@ export class ConsultasClient {
       for (; estado && n <= maxPaginas; estado = await this.#irAPagina(estado, ++n, ".pagination")) {
         causas.push(...leerLista(estado.$pag).map(({ control_nota, ...c }) => c));
       }
-      return { causas, completo: total ? causas.length >= total : !estado };
+      return { causas, total, completo: total ? causas.length >= total : !estado };
     });
   }
 
@@ -484,7 +485,8 @@ export function leerLista($) {
   const filas = [];
   $('table[id$=":dataTable"] tr').each((_, tr) => {
     const c = $(tr).children("td").map((_, td) => limpio($(td).text())).get();
-    if (!partesExpediente(c[0])) return;
+    // El encabezado no trae número. Hay causas viejas que el PJN muestra sin año ("COM 001234").
+    if (c.length < 5 || !/^[A-Z]{3}\s+\d/.test(c[0])) return;
     const fila = { expediente: c[0], dependencia: c[1], caratula: c[2], situacion: c[3], ultima_actuacion: fechaIso(c[4]) };
     // Solo con el filtro "Dejar nota" puesto hay una última columna con el lápiz.
     const ultima = $(tr).children("td").last();

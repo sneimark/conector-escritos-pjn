@@ -15,7 +15,8 @@ const FECHA = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Usá AAAA-MM-DD.");
 /** Número comparable entre Consultas ("COM 001234/2025") y el portal ("COM 1234/2025"). */
 export function claveCausa(s) {
   const p = partesExpediente(s);
-  if (!p) return String(s).trim();
+  // Sin año (causas viejas): "COM 001234" → "COM 1234".
+  if (!p) return String(s).trim().replace(/^([A-Z]{3})\s+0*(\d+)$/, "$1 $2");
   const sub = p.sub ? "/" + p.sub.replace(/\b([A-Z]*)0+(\d)/g, "$1$2").replace(/\s+/g, "") : "";
   return `${p.camara} ${p.numero}/${p.anio}${sub}`;
 }
@@ -233,7 +234,7 @@ export function registrarLectura(server, { pjn, portal, consultas, ok, wrap }) {
           try {
             const p = partesExpediente(c.expediente);
             if (!c.idExpediente && p) c.idExpediente = await idDeCausa(pjn, c.expediente);
-            if (!p || !c.idExpediente) throw new PjnError("no encontré su id interno");
+            if (!p || !c.idExpediente) throw new PjnError("no encontré su id interno; miralo en el portal");
             // El portal agrega el recurso al número ("/CA1") y Consultas no: es la misma causa.
             const misma = porId.get(c.idExpediente);
             if (misma) {
@@ -244,8 +245,8 @@ export function registrarLectura(server, { pjn, portal, consultas, ok, wrap }) {
             porId.set(c.idExpediente, c);
             const d = await consultas.leerCausa({ idCamara: idCamaraDe(p.camara), idExpediente: c.idExpediente, desde, maxPaginas: 3 });
             c.actuaciones = d.actuaciones;
-            if (!d.actuaciones.length) {
-              c.aclaracion = "El PJN informa movimiento en este período, pero todavía no lo muestra entre las actuaciones de la causa.";
+            if (!d.actuaciones.some((a) => a.fecha >= c.ultima_actuacion)) {
+              c.aclaracion = `El PJN informa movimiento del ${c.ultima_actuacion}, pero todavía no lo muestra entre las actuaciones de la causa.`;
             }
             if (d.hay_mas_actuaciones) c.hay_mas_actuaciones = true;
           } catch (err) {
@@ -277,7 +278,9 @@ export function registrarLectura(server, { pjn, portal, consultas, ok, wrap }) {
       const [rel, fav] = await Promise.all([consultas.listaCompleta(), consultas.listaCompleta({ favoritos: true })]);
       if (!fav.causas.length) throw new PjnError("Tu lista de Favoritos de Consultas figura vacía: no hay con qué comparar.");
       // Con una lista a medias, una causa vieja parecería nueva o una nueva se perdería.
-      if (!rel.completo || !fav.completo) throw new PjnError("No pude leer completas las dos listas de Consultas. Probá de nuevo en un rato.");
+      for (const [nombre, l] of [["Relacionados", rel], ["Favoritos", fav]]) {
+        if (!l.completo) throw new PjnError(`No pude leer completa la lista de ${nombre}: leí ${l.causas.length} de ${l.total ?? "un total que el PJN no muestra"}.`);
+      }
       const favoritas = new Set(fav.causas.map((c) => claveSinRecurso(c.expediente)));
       const afuera = new Map();
       for (const c of rel.causas) {
