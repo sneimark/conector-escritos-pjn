@@ -1,4 +1,4 @@
-// Cliente de solo lectura del Sistema de Consulta Web del PJN
+// Cliente del Sistema de Consulta Web del PJN
 // (https://scw.pjn.gov.ar/scw), de donde salen las causas, sus actuaciones y
 // los documentos.
 //
@@ -7,9 +7,11 @@
 // se lee el HTML. Los ids "j_idt123" cambian entre versiones del sitio, así que
 // nada depende de ellos: los controles se ubican por su función en la página.
 //
-// Solo se tocan tres controles: ordenar la lista por fecha, cambiar de página
-// en la lista y cambiar de página en las actuaciones. No hay código para
-// "Dejar nota", favoritos ni "Presentar escrito".
+// Los controles que se usan son: ordenar la lista por fecha, cambiar de página
+// y el filtro "Dejar nota" (que solo lista las causas habilitadas). El único
+// que deja constancia en un expediente está en `dejarNota`, que se llama
+// solamente desde la página donde el abogado marca las causas (src/notas.js).
+// No hay código para favoritos ni "Presentar escrito".
 
 import * as cheerio from "cheerio";
 import { PjnError, UA, errorIngreso, formularioIngreso } from "./pjn.js";
@@ -61,12 +63,12 @@ export class ConsultasClient {
   // El sitio guarda en la sesión en qué página está cada consulta: dos
   // operaciones a la vez se pisarían, así que van de a una. Si la sesión venció
   // a mitad de camino, se repite una vez desde cero.
-  #enOrden(fn) {
+  #enOrden(fn, { repetir = true } = {}) {
     const turno = this.cola.then(async () => {
       try {
         return await fn();
       } catch (err) {
-        if (!err?.sesionPerdida) throw err;
+        if (!repetir || !err?.sesionPerdida) throw err;
         this.cookies.clear();
         return fn();
       }
@@ -178,6 +180,11 @@ export class ConsultasClient {
       .first();
     const id = enlace.attr("id");
     if (!id) return null;
+    return this.#ajax(estado, id, { conversationPropagation: "join" });
+  }
+
+  /** Acciona un control RichFaces como lo hace la página y devuelve el fragmento recibido. */
+  async #ajax(estado, id, extra = {}) {
     const campos = this.#campos(estado.$, estado.form);
     campos.set("javax.faces.ViewState", estado.vs);
     for (const [k, v] of Object.entries({
@@ -185,7 +192,7 @@ export class ConsultasClient {
       "javax.faces.partial.event": "click",
       "javax.faces.partial.execute": `${id} @component`,
       "javax.faces.partial.render": "@component",
-      conversationPropagation: "join",
+      ...extra,
       "org.richfaces.ajax.component": id,
       [id]: id,
       rfExt: "null",
@@ -216,7 +223,46 @@ export class ConsultasClient {
     return { $, url, form, $pag: $, vs };
   }
 
+  /**
+   * Abre la lista con el filtro "Dejar nota" puesto: el PJN muestra solo las
+   * causas en las que se puede dejar nota en ese momento.
+   */
+  async #listaParaNota() {
+    let { $, url } = await this.#pagina(LISTA);
+    const boton = () => $('input[id$="FiltroSearchDejarNota"]');
+    const puesto = () => /quitar/i.test(boton().attr("value") || "");
+    if (!puesto()) {
+      const form = boton().closest("form");
+      if (!form.length) throw cambio($, 'el filtro "Dejar nota"');
+      const campos = this.#campos($, form);
+      campos.set(boton().attr("name"), boton().attr("value"));
+      ({ $, url } = await this.#pagina(this.#destino(form, url), {
+        method: "POST",
+        body: campos,
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      }));
+      if (!puesto()) throw cambio($, 'el filtro "Dejar nota"');
+    }
+    const form = $('form[id$="tablaConsultaForm"]');
+    // Sin causas habilitadas puede no haber tabla.
+    return form.length ? this.#estado($, url, form) : null;
+  }
+
   // ---------- Lectura ----------
+
+  /** Causas en las que el PJN permite dejar nota ahora. No deja ninguna. */
+  causasParaNota({ maxPaginas = 40 } = {}) {
+    return this.#enOrden(async () => {
+      let estado = await this.#listaParaNota();
+      const causas = [];
+      for (let n = 1; estado; ) {
+        causas.push(...leerLista(estado.$pag).filter((c) => c.control_nota).map(({ control_nota, ...c }) => c));
+        if (++n > maxPaginas) return { causas, completo: false };
+        estado = await this.#irAPagina(estado, n, ".pagination");
+      }
+      return { causas, completo: true };
+    });
+  }
 
   /** Causas en trámite con última actuación desde `desde` (AAAA-MM-DD), la más nueva primero. */
   causasConMovimiento(desde, { maxPaginas = 20 } = {}) {
@@ -244,7 +290,7 @@ export class ConsultasClient {
       for (let n = 1; ; ) {
         const filas = leerLista(estado.$pag);
         if (!filas.length && n === 1) throw cambio($, "la lista de causas");
-        causas.push(...filas.filter((c) => c.ultima_actuacion && c.ultima_actuacion >= desde));
+        causas.push(...filas.filter((c) => c.ultima_actuacion && c.ultima_actuacion >= desde).map(({ control_nota, ...c }) => c));
         // Las causas sin fecha vienen primero; las demás, de la más nueva a la más vieja.
         if (filas.some((c) => c.ultima_actuacion && c.ultima_actuacion < desde)) {
           completo = true;
@@ -263,44 +309,47 @@ export class ConsultasClient {
   }
 
   /** Datos y actuaciones de una causa, de la más nueva a la más vieja. */
-  leerCausa({ idCamara, idExpediente, desde, maxPaginas = 1 }) {
-    return this.#enOrden(async () => {
-      const u = new URL(CAUSA_POR_ID, BASE);
-      u.search = new URLSearchParams({ identificacion: this.usuario, idCamara, eid: idExpediente }).toString();
-      const { $, url } = await this.#pagina(u);
-      const form = $("form").filter((_, f) => $(f).attr("id") === "expediente");
-      if (url.pathname !== CAUSA || !form.length) {
-        throw new PjnError("Consultas no mostró esa causa. Puede ser reservada o no estar vinculada a tu usuario.");
-      }
-      const dato = (fin) => limpio($(`[id$=":${fin}"]`).first().text()) || null;
-      const numeracion = /\b[A-Z]{3}\s+\d{4,6}\/\d{4}(?:\/[\w\-]+)*/.exec(limpio(form.text()))?.[0] || null;
+  leerCausa(opciones) {
+    return this.#enOrden(() => this.#leerCausa(opciones));
+  }
 
-      let estado = this.#estado($, url, form);
-      const actuaciones = [];
-      let hayMas = false;
-      for (let n = 1; ; ) {
-        const filas = leerActuaciones(estado.$pag);
-        if (!filas) throw cambio($, "las actuaciones");
-        actuaciones.push(...filas);
-        const llegoAlLimite = desde && filas.some((a) => a.fecha && a.fecha < desde);
-        const haySiguiente = estado.$pag('[id$="divPagesAct"] a').filter((_, a) => limpio(estado.$pag(a).text()) === String(n + 1)).length > 0;
-        if (llegoAlLimite) break;
-        if (++n > maxPaginas || !haySiguiente) {
-          hayMas = haySiguiente;
-          break;
-        }
-        const sig = await this.#irAPagina(estado, n, '[id$="divPagesAct"]');
-        estado = sig;
+  async #leerCausa({ idCamara, idExpediente, desde, maxPaginas = 1 }) {
+    const u = new URL(CAUSA_POR_ID, BASE);
+    u.search = new URLSearchParams({ identificacion: this.usuario, idCamara, eid: idExpediente }).toString();
+    const { $, url } = await this.#pagina(u);
+    const form = $("form").filter((_, f) => $(f).attr("id") === "expediente");
+    if (url.pathname !== CAUSA || !form.length) {
+      throw new PjnError("Consultas no mostró esa causa. Puede ser reservada o no estar vinculada a tu usuario.");
+    }
+    const dato = (fin) => limpio($(`[id$=":${fin}"]`).first().text()) || null;
+    const numeracion = /\b[A-Z]{3}\s+\d{4,6}\/\d{4}(?:\/[\w\-]+)*/.exec(limpio(form.text()))?.[0] || null;
+
+    let estado = this.#estado($, url, form);
+    const actuaciones = [];
+    let hayMas = false;
+    for (let n = 1; ; ) {
+      const filas = leerActuaciones(estado.$pag);
+      if (!filas) throw cambio($, "las actuaciones");
+      actuaciones.push(...filas);
+      const llegoAlLimite = desde && filas.some((a) => a.fecha && a.fecha < desde);
+      const haySiguiente = estado.$pag('[id$="divPagesAct"] a').filter((_, a) => limpio(estado.$pag(a).text()) === String(n + 1)).length > 0;
+      if (llegoAlLimite) break;
+      if (++n > maxPaginas || !haySiguiente) {
+        hayMas = haySiguiente;
+        break;
       }
-      return {
-        expediente: numeracion,
-        caratula: dato("detailCover"),
-        dependencia: dato("detailDependencia"),
-        situacion: dato("detailSituation"),
-        actuaciones: desde ? actuaciones.filter((a) => !a.fecha || a.fecha >= desde) : actuaciones,
-        hay_mas_actuaciones: hayMas,
-      };
-    });
+      const sig = await this.#irAPagina(estado, n, '[id$="divPagesAct"]');
+      estado = sig;
+    }
+    return {
+      expediente: numeracion,
+      caratula: dato("detailCover"),
+      dependencia: dato("detailDependencia"),
+      situacion: dato("detailSituation"),
+      actuaciones: desde ? actuaciones.filter((a) => !a.fecha || a.fecha >= desde) : actuaciones,
+      hay_mas_actuaciones: hayMas,
+      notas_propias: leerNotas($, this.usuario),
+    };
   }
 
   /** Baja el PDF de una actuación. */
@@ -316,6 +365,59 @@ export class ConsultasClient {
       }
       return buf;
     });
+  }
+
+  // ---------- Dejar nota ----------
+
+  /**
+   * Deja nota en UNA causa y comprueba en el expediente que haya quedado.
+   * Tiene efecto en la causa: solo la llama src/notas.js, con causas que el
+   * abogado marcó. Nunca se reintenta: ante la duda, informa y no insiste.
+   *
+   * @returns {{ resultado: "dejada" | "ya_tenia" | "no_habilitada" | "sin_confirmar", hora?: string }}
+   */
+  dejarNota({ expediente, caratula, idCamara, idExpediente, hoy }) {
+    const notaDeHoy = async () => (await this.#leerCausa({ idCamara, idExpediente })).notas_propias.find((n) => n.fecha === hoy);
+    return this.#enOrden(
+      async () => {
+        const previa = await notaDeHoy();
+        if (previa) return { resultado: "ya_tenia", hora: previa.hora };
+
+        let estado = await this.#listaParaNota();
+        let fila;
+        for (let n = 1; estado; ) {
+          const iguales = leerLista(estado.$pag).filter((c) => c.expediente === expediente && c.caratula === caratula);
+          if (iguales.length > 1) throw new PjnError("Hay dos filas iguales en la lista; dejá esta nota desde el portal.");
+          fila = iguales[0];
+          if (fila) break;
+          estado = await this.#irAPagina(estado, ++n, ".pagination");
+        }
+        if (!fila?.control_nota) return { resultado: "no_habilitada" };
+
+        // El lápiz elige la causa y abre la ventana de confirmación.
+        const elegida = await this.#ajax(estado, fila.control_nota);
+        const enFragmento = elegida.$pag('form[id$="dejarNotaForm"]');
+        const $popup = enFragmento.length ? elegida.$pag : estado.$;
+        const popup = $popup('form[id$="dejarNotaForm"]');
+        const confirmar = popup.find('[id$=":botonAceptar"]').attr("id");
+        if (!confirmar || !/confirma dejar nota/i.test(limpio(popup.text()))) throw cambio($popup, 'la confirmación de "Dejar nota"');
+
+        let error;
+        try {
+          await this.#ajax({ ...elegida, $: $popup, form: popup }, confirmar);
+        } catch (err) {
+          error = err; // pudo haberse registrado igual: lo dice el expediente
+        }
+        let nota = await notaDeHoy().catch(() => null);
+        if (!nota) {
+          await new Promise((r) => setTimeout(r, this.pausaMs * 10));
+          nota = await notaDeHoy().catch(() => null);
+        }
+        if (nota) return { resultado: "dejada", hora: nota.hora };
+        return { resultado: "sin_confirmar", ...(error ? { motivo: error.message } : {}) };
+      },
+      { repetir: false },
+    );
   }
 
   /** Prueba el ingreso a Consultas. */
@@ -347,9 +449,23 @@ export function leerLista($) {
   $('table[id$=":dataTable"] tr').each((_, tr) => {
     const c = $(tr).children("td").map((_, td) => limpio($(td).text())).get();
     if (!partesExpediente(c[0])) return;
-    filas.push({ expediente: c[0], dependencia: c[1], caratula: c[2], situacion: c[3], ultima_actuacion: fechaIso(c[4]) });
+    const fila = { expediente: c[0], dependencia: c[1], caratula: c[2], situacion: c[3], ultima_actuacion: fechaIso(c[4]) };
+    // Solo con el filtro "Dejar nota" puesto hay una última columna con el lápiz.
+    const ultima = $(tr).children("td").last();
+    if (/^Dejar nota/i.test(limpio(ultima.text()))) fila.control_nota = ultima.find("a[id]").attr("id");
+    filas.push(fila);
   });
   return filas;
+}
+
+/** Notas que dejó el propio usuario (las últimas, de la primera página del libro de notas). */
+export function leerNotas($, cuit) {
+  const notas = [];
+  $('[id="expediente:notas-table"] tr').each((_, tr) => {
+    const c = $(tr).children("td").map((_, td) => limpio($(td).text())).get();
+    if (c.length >= 3 && c[2].includes(cuit)) notas.push({ fecha: fechaIso(c[0]), hora: /\d{1,2}:\d{2}/.exec(c[2])?.[0] });
+  });
+  return notas;
 }
 
 /** Filas de la solapa "Actuaciones"; null si la tabla no está. */

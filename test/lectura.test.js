@@ -5,6 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ConsultasClient, fechaIso, partesExpediente } from "../src/consultas.js";
 import { claveCausa } from "../src/lectura.js";
+import { crearListaNotas, iniciarNotas, listaNotas, paginaNotas, resultadoNotas } from "../src/notas.js";
 import { buildServer } from "../src/tools.js";
 
 const VS = (v) => `<input type="hidden" name="javax.faces.ViewState" value="${v}">`;
@@ -157,7 +158,7 @@ test("lee una causa, pagina con el ViewState y reingresa si venció la sesión",
   assert.equal((await c.leerCausa({ idCamara: 10, idExpediente: 99 })).actuaciones.length, 2);
 });
 
-test("herramientas: expediente, documento y cédula con confirmación", async () => {
+test("herramientas: expediente, documento y cédula agregada", async () => {
   const sim = pjnSimulado();
   const usar = await mcp(sim);
   const e = await usar("leer_expediente", { camara: "COM", numero: 1234, anio: 2025, desde: "2026-12-28" });
@@ -165,10 +166,8 @@ test("herramientas: expediente, documento y cédula con confirmación", async ()
   assert.equal(e.json.otros_con_el_mismo_numero[0].idExpediente, 100);
   assert.match((await usar("leer_documento", { documento_id: "despacho:a+b/c=" })).texto, /Hola PJN/);
   assert.equal(sim.pedidos.at(-1).url.searchParams.get("id"), "a+b/c=");
-  const antes = sim.pedidos.length;
-  const ced = await usar("leer_documento", { documento_id: "cedula:zz" });
-  assert.ok(ced.error && /ok/.test(ced.texto));
-  assert.equal(sim.pedidos.length, antes, "no pide la cédula al PJN sin confirmación");
+  assert.match((await usar("leer_documento", { documento_id: "cedula:zz" })).texto, /Hola PJN/);
+  assert.ok((await usar("leer_documento", { documento_id: "otro:zz" })).error);
 });
 
 test("novedades: junta las dos fuentes y avisa si una falla", async () => {
@@ -181,4 +180,97 @@ test("novedades: junta las dos fuentes y avisa si una falla", async () => {
   const f = await (await mcp(pjnSimulado(), { eventos: new Error("caído") }))("novedades", { desde: "2026-12-27" });
   assert.equal(f.json.total, 2);
   assert.match(f.json.avisos[0], /caído/);
+});
+
+// ---------- Dejar nota ----------
+
+const HOY = new Date().toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" });
+const HOY_AR = HOY.split("-").reverse().join("/");
+
+/** PJN simulado con el filtro "Dejar nota". `fallar`: la confirmación no deja la nota. */
+function pjnConNotas({ fallar = false } = {}) {
+  const causas = [["CIV 000010/2020", "UNO"], ["COM 000020/2021", "DOS"], ["CCF 000030/2022", "TRES"]];
+  const notas = new Map(); // eid → cantidad
+  const confirmadas = [];
+  let elegida = null;
+  const ids = { 10: 0, 20: 1, 30: 2 };
+  const popup = `<form id="t:p:dejarNotaForm" action="/scw/consultaListaRelacionados.seam">¿Confirma dejar nota en el expediente seleccionado?<input type="submit" id="t:p:dejarNotaForm:botonAceptar" name="t:p:dejarNotaForm:botonAceptar" value="Confirmar">${VS("n1")}</form>`;
+  const lista = (filtro) => `<form id="f" action="/scw/consultaListaRelacionados.seam"><input type="submit" id="f:consultaFiltroSearchDejarNota" name="f:filtro" value="${filtro ? "Quitar filtro dejar nota" : "Dejar nota"}">${VS("n1")}</form>${popup}
+    <form id="t:tablaConsultaForm" action="/scw/consultaListaRelacionados.seam"><table id="t:x:dataTable">${causas
+      .map(([e, c], i) => `<tr><td>${e}</td><td>J</td><td>${c}</td><td>EN LETRA</td><td>${HOY_AR}</td><td></td><td></td>${filtro ? `<td><span>Dejar nota:</span><a id="t:x:${i}:lapiz" href="#">x</a></td>` : ""}</tr>`)
+      .join("")}</table>${VS("n1")}</form>`;
+  const f = async (url, o) => {
+    const u = new URL(url);
+    const b = o.body ? new URLSearchParams(String(o.body)) : null;
+    if (u.pathname.endsWith("consultaNovedad.seam")) return new Response(null, { status: 302, headers: { location: `/scw/expediente.seam?cid=${u.searchParams.get("eid")}` } });
+    if (u.pathname.endsWith("expediente.seam")) {
+      const n = notas.get(u.searchParams.get("cid"));
+      return new Response(paginaCausa.replace("</form>", `<table id="expediente:notas-table"><tr><th>FECHA</th></tr>
+        <tr><td>${HOY_AR}</td><td>OTRA PERSONA</td><td>08:00 Hs, - 27999999999</td></tr>${n ? `<tr><td>${HOY_AR}</td><td>YO</td><td>10:30 Hs, - 20111111112</td></tr>` : ""}</table></form>`));
+    }
+    if (o.method === "GET") return new Response(lista(false));
+    const src = b.get("javax.faces.source");
+    if (!src) return new Response(lista(b.has("f:filtro")));
+    if (src.endsWith(":lapiz")) {
+      elegida = Number(src.split(":")[2]);
+      return new Response(parcial(popup, "n2"));
+    }
+    assert.equal(src, "t:p:dejarNotaForm:botonAceptar");
+    assert.equal(b.get("javax.faces.ViewState"), "n2");
+    confirmadas.push(causas[elegida][1]);
+    if (!fallar) notas.set(Object.keys(ids).find((k) => ids[k] === elegida), 1);
+    return new Response(parcial("<p>listo</p>", "n3"));
+  };
+  const pjn = { usuario: "20111111112", buscarExpediente: async ({ camara, numero, anio }) => [{ id: numero, numeracion: `${camara} ${numero}/${anio}` }] };
+  return { f, confirmadas, pjn };
+}
+
+async function listaDe(sim) {
+  const consultas = cliente(sim);
+  const { causas } = await consultas.causasParaNota();
+  const id = crearListaNotas(causas.map((c, i) => ({ ...c, idCamara: i + 1 })));
+  return { id, consultas, causas };
+}
+
+test("nota: listar no deja ninguna y se deja solo en las marcadas", async () => {
+  const sim = pjnConNotas();
+  const { id, consultas, causas } = await listaDe(sim);
+  assert.equal(causas.length, 3);
+  assert.deepEqual(sim.confirmadas, []);
+  assert.equal(iniciarNotas(id, [], { pjn: sim.pjn, consultas }).status, 400);
+  assert.equal(iniciarNotas(id, [7], { pjn: sim.pjn, consultas }).status, 400);
+  assert.ok(iniciarNotas(id, [2, 0], { pjn: sim.pjn, consultas }).ok);
+  assert.equal(iniciarNotas(id, [1], { pjn: sim.pjn, consultas }).status, 409, "un solo uso");
+  await listaNotas(id).trabajo;
+  assert.deepEqual(sim.confirmadas, ["TRES", "UNO"]);
+  assert.deepEqual(resultadoNotas(id).marcadas.map((c) => [c.resultado, c.hora]), [["dejada", "10:30"], ["dejada", "10:30"]]);
+  // Otra lista el mismo día: no repite la nota.
+  const otra = await listaDe(sim);
+  iniciarNotas(otra.id, [0], { pjn: sim.pjn, consultas: otra.consultas });
+  await listaNotas(otra.id).trabajo;
+  assert.equal(resultadoNotas(otra.id).marcadas[0].resultado, "ya_tenia");
+  assert.equal(sim.confirmadas.length, 2);
+});
+
+test("nota: si no se puede comprobar, no insiste y frena el resto", async () => {
+  const sim = pjnConNotas({ fallar: true });
+  const { id, consultas } = await listaDe(sim);
+  iniciarNotas(id, [0, 1], { pjn: sim.pjn, consultas });
+  await listaNotas(id).trabajo;
+  assert.deepEqual(resultadoNotas(id).marcadas.map((c) => c.resultado), ["sin_confirmar", "no_intentada"]);
+  assert.equal(sim.confirmadas.length, 1);
+});
+
+test("nota: la página escapa los textos del expediente y no marca nada de antemano", () => {
+  const html = paginaNotas({ estado: "pendiente", causas: [{ expediente: "CIV 1/2020", caratula: '<script>x()</script>"', movimientos: [{ tipo: "<img>", detalle: "&" }] }] }, "n");
+  assert.ok(!html.includes("<script>x()") && !html.includes("<img>") && !/checked>/.test(html));
+});
+
+test("nota: Claude no tiene ninguna herramienta que la deje", async () => {
+  const server = buildServer({}, { baseUrl: "https://x", portal: {}, consultas: {} });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const c = new Client({ name: "t", version: "1" });
+  await Promise.all([server.connect(a), c.connect(b)]);
+  const nombres = (await c.listTools()).tools.map((t) => t.name).filter((n) => /nota/.test(n));
+  assert.deepEqual(nombres.sort(), ["estado_notas", "preparar_notas"]);
 });
