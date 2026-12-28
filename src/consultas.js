@@ -374,7 +374,7 @@ export class ConsultasClient {
    * Tiene efecto en la causa: solo la llama src/notas.js, con causas que el
    * abogado marcó. Nunca se reintenta: ante la duda, informa y no insiste.
    *
-   * @returns {{ resultado: "dejada" | "ya_tenia" | "no_habilitada" | "sin_confirmar", hora?: string }}
+   * @returns {{ resultado: "dejada" | "ya_tenia" | "no_habilitada" | "rechazada" | "sin_confirmar", hora?: string, motivo?: string }}
    */
   dejarNota({ expediente, caratula, idCamara, idExpediente, hoy }) {
     const notaDeHoy = async () => (await this.#leerCausa({ idCamara, idExpediente })).notas_propias.find((n) => n.fecha === hoy);
@@ -396,6 +396,8 @@ export class ConsultasClient {
 
         // El lápiz elige la causa y abre la ventana de confirmación.
         const elegida = await this.#ajax(estado, fila.control_nota);
+        const negativa = avisoPjn(elegida.$pag);
+        if (negativa) return { resultado: "rechazada", motivo: negativa };
         const enFragmento = elegida.$pag('form[id$="dejarNotaForm"]');
         const $popup = enFragmento.length ? elegida.$pag : estado.$;
         const popup = $popup('form[id$="dejarNotaForm"]');
@@ -403,8 +405,10 @@ export class ConsultasClient {
         if (!confirmar || !/confirma dejar nota/i.test(limpio(popup.text()))) throw cambio($popup, 'la confirmación de "Dejar nota"');
 
         let error;
+        let aviso;
         try {
-          await this.#ajax({ ...elegida, $: $popup, form: popup }, confirmar);
+          const r = await this.#ajax({ ...elegida, $: $popup, form: popup }, confirmar);
+          aviso = avisoPjn(r.$pag);
         } catch (err) {
           error = err; // pudo haberse registrado igual: lo dice el expediente
         }
@@ -414,6 +418,7 @@ export class ConsultasClient {
           nota = await notaDeHoy().catch(() => null);
         }
         if (nota) return { resultado: "dejada", hora: nota.hora };
+        if (aviso) return { resultado: "rechazada", motivo: aviso };
         return { resultado: "sin_confirmar", ...(error ? { motivo: error.message } : {}) };
       },
       { repetir: false },
@@ -456,6 +461,12 @@ export function leerLista($) {
     filas.push(fila);
   });
   return filas;
+}
+
+/** Mensaje de error o advertencia que muestra el PJN en una respuesta; null si no hay. */
+function avisoPjn($) {
+  const texto = limpio($(".rf-msgs-err, .rf-msgs-wrn, .rf-msg-err, .rf-msg-wrn, .alert-danger, .alert-warning").first().text());
+  return texto ? `El PJN respondió: ${texto.slice(0, 300)}` : null;
 }
 
 /** Notas que dejó el propio usuario (las últimas, de la primera página del libro de notas). */

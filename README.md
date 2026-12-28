@@ -49,8 +49,8 @@ y avisa cuál es el próximo martes o viernes hábil.
 
 Ya conoce los feriados de fecha fija, Carnaval, Viernes Santo, la feria de enero y el 16 de noviembre.
 Lo que se publica durante el año (feria de invierno, asuetos de la Corte) se agrega en la variable
-opcional `DIAS_INHABILES`, por ejemplo `2027-12-24,2027-07-19/2027-07-30`. Entre el 10 y el 31 de julio,
-si la feria de invierno no está cargada, no deja notas.
+opcional `DIAS_INHABILES`, por ejemplo `2027-12-24,2027-07-19/2027-07-30`. Mientras no
+estén cargados, el freno es el propio PJN: el conector solo deja nota donde el PJN la ofrece en ese momento.
 
 1. `preparar_notas` trae las causas que el PJN habilita en ese momento, con sus últimos movimientos.
 2. Abrís el enlace, marcás las causas y confirmás. Ninguna viene marcada. Sirve una vez y solo ese día.

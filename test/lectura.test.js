@@ -190,7 +190,7 @@ const HOY = new Date(MARTES).toLocaleDateString("en-CA", { timeZone: "America/Ar
 const HOY_AR = HOY.split("-").reverse().join("/");
 
 /** PJN simulado con el filtro "Dejar nota". `fallar`: la confirmación no deja la nota. */
-function pjnConNotas({ fallar = false } = {}) {
+function pjnConNotas({ fallar = false, rechazar = null } = {}) {
   const causas = [["CIV 000010/2020", "UNO"], ["COM 000020/2021", "DOS"], ["CCF 000030/2022", "TRES"]];
   const notas = new Map(); // eid → cantidad
   const confirmadas = [];
@@ -215,10 +215,12 @@ function pjnConNotas({ fallar = false } = {}) {
     if (!src) return new Response(lista(b.has("f:filtro")));
     if (src.endsWith(":lapiz")) {
       elegida = Number(src.split(":")[2]);
+      if (rechazar === "elegir") return new Response(parcial('<div class="alert alert-danger">Día inhábil</div>', "n2"));
       return new Response(parcial(popup, "n2"));
     }
     assert.equal(src, "t:p:dejarNotaForm:botonAceptar");
     assert.equal(b.get("javax.faces.ViewState"), "n2");
+    if (rechazar === "confirmar") return new Response(parcial('<span class="rf-msgs-err">Día inhábil</span>', "n3"));
     confirmadas.push(causas[elegida][1]);
     if (!fallar) notas.set(Object.keys(ids).find((k) => ids[k] === elegida), 1);
     return new Response(parcial("<p>listo</p>", "n3"));
@@ -308,11 +310,9 @@ test("nota: ni feriados ni inhábiles judiciales", () => {
   // Todos martes o viernes: Año Nuevo, feria de enero, Carnaval, Viernes Santo, Malvinas, 25/5, 9/7, 16/11.
   for (const d of ["2027-01-01", "2027-01-05", "2027-01-29", "2027-02-09", "2027-03-26", "2027-04-02", "2027-05-25", "2027-07-09", "2027-11-16"]) assert.ok(!sePuede(d), d);
   for (const d of ["2027-02-02", "2027-02-12", "2027-03-30", "2027-06-18", "2027-08-03", "2027-12-07"]) assert.ok(sePuede(d), d);
-  // Feria de invierno: sin fechas cargadas no se deja; con fechas, solo se bloquea la feria.
-  assert.match(motivoSinNota(Date.parse("2027-07-13T15:00:00Z"), ""), /feria de invierno/);
-  assert.match(motivoSinNota(Date.parse("2027-07-13T15:00:00Z"), "2027-07-16"), /feria de invierno/, "un asueto suelto no es la feria");
+  // Feria de invierno y asuetos: se bloquean cuando están cargados.
   const feria = "2027-12-24, 2027-07-19/2027-07-30";
-  assert.ok(sePuede("2027-07-13", feria) && !sePuede("2027-07-20", feria) && !sePuede("2027-07-30", feria));
+  assert.ok(sePuede("2027-07-13") && sePuede("2027-07-13", feria) && !sePuede("2027-07-20", feria) && !sePuede("2027-07-30", feria));
   assert.ok(!sePuede("2027-12-24", feria) && sePuede("2027-12-24"));
   assert.throws(() => motivoSinNota(Date.parse("2026-12-28T15:00:00Z"), "24/12/2027"), /DIAS_INHABILES/);
   assert.equal(diaBsAs(Date.parse("2026-12-29T02:00:00Z")), "2026-12-28");
@@ -325,4 +325,25 @@ test("nota: si no se puede, pasa al martes o viernes hábil siguiente", () => {
   assert.match(aviso("2027-02-09"), /viernes 12\/02\/2027/, "Carnaval");
   assert.match(aviso("2027-03-26"), /martes 30\/03\/2027/, "Viernes Santo");
   assert.match(aviso("2027-12-24", "2027-12-24"), /martes 28\/12\/2027/);
+});
+
+test("nota: si el PJN no la ofrece o la rechaza, no se deja y se informa", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MARTES });
+  for (const rechazar of ["elegir", "confirmar"]) {
+    const sim = pjnConNotas({ rechazar });
+    const { id, consultas } = await listaDe(sim);
+    iniciarNotas(id, [0, 1], { pjn: sim.pjn, consultas });
+    await listaNotas(id).trabajo;
+    const [primera, segunda] = resultadoNotas(id).marcadas;
+    assert.deepEqual([primera.resultado, segunda.resultado], ["rechazada", "no_intentada"]);
+    assert.match(primera.motivo, /Día inhábil/);
+    assert.deepEqual(sim.confirmadas, []);
+  }
+  // Estaba en la lista, pero al momento de dejarla el PJN ya no la ofrece.
+  const sim = pjnConNotas();
+  const id = crearListaNotas([{ expediente: "CIV 000099/2020", caratula: "OTRA", idCamara: 1 }]);
+  iniciarNotas(id, [0], { pjn: sim.pjn, consultas: cliente(sim) });
+  await listaNotas(id).trabajo;
+  assert.equal(resultadoNotas(id).marcadas[0].resultado, "no_habilitada");
+  assert.deepEqual(sim.confirmadas, []);
 });

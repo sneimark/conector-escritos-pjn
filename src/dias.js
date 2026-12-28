@@ -11,6 +11,8 @@
 // dispone la Corte (por ejemplo, 24 y 31 de diciembre), y un feriado de fin de
 // semana que se pase a viernes. Se agregan acá o en la variable de entorno
 // DIAS_INHABILES, como fechas o rangos: "2027-12-24,2027-07-19/2027-07-30".
+// Mientras no estén cargados, el freno es el propio PJN, que normalmente no
+// habilita la nota en días inhábiles: solo se deja donde la ofrece.
 
 const INHABILES_PUBLICADOS = [];
 
@@ -85,10 +87,5 @@ function impedimento(dia, cargados) {
   if (dia === sumar(domingo, -47)) return "Hoy es feriado (Carnaval): no se deja nota.";
 
   if (cargados.some((r) => r.desde <= dia && dia <= r.hasta)) return "Hoy es inhábil judicial: no se deja nota.";
-  // La feria de invierno cambia cada año. Si todavía no está cargada, ante la duda no se deja nota.
-  const invierno = [`${anio}-07-10`, `${anio}-07-31`];
-  if (dia >= invierno[0] && dia <= invierno[1] && !cargados.some((r) => r.desde < r.hasta && r.desde <= invierno[1] && r.hasta >= invierno[0])) {
-    return `No están cargadas las fechas de la feria de invierno de ${anio}, y hoy podría ser inhábil: no se deja nota. Hay que agregarlas en DIAS_INHABILES.`;
-  }
   return null;
 }
