@@ -6,7 +6,8 @@ Conector MCP para el portal del **Poder Judicial de la Nación**: lee tus expedi
 Permite que Claude:
 
 - **Lea tus causas en vivo**: actuaciones, texto de los despachos y escritos, y novedades de todas
-  las causas en trámite. No deja nota y no abre cédulas sin tu ok.
+  las causas en trámite.
+- **Prepare las notas**: te arma la lista de causas habilitadas y vos marcás en cuáles dejar nota.
 - **Vea tu bandeja de escritos** y su estado: presentados y *pendientes de despacho*
   ("En dependencia"), ya *gestionados/despachados*, borradores y archivados.
 - **Deje cargados como borrador** los escritos en PDF que le pases. **El conector no puede presentar
@@ -17,8 +18,10 @@ Permite que Claude:
 | Herramienta | Qué hace | ¿Modifica algo? |
 |---|---|---|
 | `leer_expediente` | Carátula, situación y actuaciones de una causa, desde una fecha si se quiere. | No |
-| `leer_documento` | Texto de un despacho o escrito (o el PDF, si es una imagen). Para cédulas pide tu ok. | No |
+| `leer_documento` | Texto de un despacho, escrito o cédula agregada a la causa (o el PDF, si es una imagen). | No |
 | `novedades` | Causas en trámite con movimiento desde una fecha, y qué se movió en cada una. | No |
+| `preparar_notas` | Lista las causas habilitadas para dejar nota y da un enlace para que las marques. | No, hasta que confirmás en la página |
+| `estado_notas` | En qué causas quedó la nota, comprobado en el expediente. | No |
 | `consultar_escritos` | Lista la bandeja con estado, expediente, dependencia y fechas. Filtros por estado, fechas, expediente. | No |
 | `ver_escrito` | Detalle de un escrito. | No |
 | `descargar_escrito_pdf` | Baja el PDF de un escrito. | No |
@@ -37,6 +40,24 @@ El archivo queda en la memoria del servidor (no en disco) hasta que Claude crea 
 borra. Si no se usa, se borra solo a las 2 horas. Con el plan gratuito de Render, si el servicio se
 duerme entre la subida y el borrador, hay que volver a subirlo. `crear_borrador` también acepta una
 URL https pública del PDF, o base64 para archivos muy chicos.
+
+### Cómo se deja nota
+
+Solo los martes y viernes que no sean feriado ni inhábiles judiciales, hora de Buenos Aires. Los demás
+días el conector no arma la lista ni deja notas, aunque el PJN muestre causas habilitadas,
+y avisa cuál es el próximo martes o viernes hábil.
+
+Ya conoce los feriados de fecha fija, Carnaval, Viernes Santo, la feria de enero y el 16 de noviembre.
+Lo que se publica durante el año (feria de invierno, asuetos de la Corte) se agrega en la variable
+opcional `DIAS_INHABILES`, por ejemplo `2027-12-24,2027-07-19/2027-07-30`. Mientras no
+estén cargados, el freno es el propio PJN: el conector solo deja nota donde el PJN la ofrece en ese momento.
+
+1. `preparar_notas` trae las causas que el PJN habilita en ese momento, con sus últimos movimientos.
+2. Abrís el enlace, marcás las causas y confirmás. Ninguna viene marcada. Sirve una vez y solo ese día.
+3. El conector deja la nota de a una causa y comprueba en el expediente que haya quedado. Si algo no
+   sale como se espera, frena y no reintenta.
+
+Claude no tiene ninguna herramienta para dejar nota por su cuenta.
 
 ### El conector no presenta escritos
 

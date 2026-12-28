@@ -12,10 +12,14 @@ import crypto from "node:crypto";
 import express from "express";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { motivoSinNota } from "./dias.js";
 import { PjnClient, PORTAL } from "./pjn.js";
 import { ConsultasClient } from "./consultas.js";
 import { buildServer } from "./tools.js";
+import { iniciarNotas, listaNotas, paginaNotas, resultadoNotas } from "./notas.js";
 import { guardarArchivo, paginaSubida, estadoSubida } from "./uploads.js";
+
+motivoSinNota(); // avisa al arrancar si DIAS_INHABILES está mal escrita
 
 const cuenta = { usuario: process.env.PJN_USUARIO, password: process.env.PJN_PASSWORD };
 const pjn = new PjnClient(cuenta); // Escritos
@@ -58,6 +62,29 @@ if (process.argv.includes("--stdio")) {
     const r = guardarArchivo(req.params.id, Buffer.isBuffer(req.body) ? req.body : null, nombre);
     if (r.error) return res.status(r.status).json({ error: r.error });
     res.json(r);
+  });
+  // Página donde el abogado marca en qué causas dejar nota (la genera preparar_notas).
+  app.get("/notas/:id", (req, res) => {
+    const l = listaNotas(req.params.id);
+    if (!l) return res.status(404).type("text").send("El enlace venció o no existe. Pedile a Claude uno nuevo.");
+    const nonce = crypto.randomBytes(16).toString("base64");
+    res
+      .set("Cache-Control", "no-store")
+      .set("Referrer-Policy", "no-referrer")
+      .set("X-Frame-Options", "DENY")
+      .set("Content-Security-Policy", `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`)
+      .type("html")
+      .send(paginaNotas(l, nonce));
+  });
+  app.post("/notas/:id", express.json({ limit: "50kb" }), (req, res) => {
+    const r = iniciarNotas(req.params.id, req.body?.marcadas, { pjn, consultas });
+    if (r.error) return res.status(r.status).json({ error: r.error });
+    res.status(202).json(r);
+  });
+  app.get("/notas/:id/estado", (req, res) => {
+    const r = resultadoNotas(req.params.id);
+    if (!r) return res.status(404).json({ error: "El enlace venció o no existe." });
+    res.set("Cache-Control", "no-store").json(r);
   });
   app.use((err, req, res, next) => {
     if (err?.type === "entity.too.large") return res.status(413).json({ error: "El archivo supera el máximo permitido." });

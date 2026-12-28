@@ -5,6 +5,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ConsultasClient, fechaIso, partesExpediente } from "../src/consultas.js";
 import { claveCausa } from "../src/lectura.js";
+import { diaBsAs, motivoSinNota, pascua } from "../src/dias.js";
+import { crearListaNotas, iniciarNotas, listaNotas, paginaNotas, resultadoNotas } from "../src/notas.js";
 import { buildServer } from "../src/tools.js";
 
 const VS = (v) => `<input type="hidden" name="javax.faces.ViewState" value="${v}">`;
@@ -157,7 +159,7 @@ test("lee una causa, pagina con el ViewState y reingresa si venció la sesión",
   assert.equal((await c.leerCausa({ idCamara: 10, idExpediente: 99 })).actuaciones.length, 2);
 });
 
-test("herramientas: expediente, documento y cédula con confirmación", async () => {
+test("herramientas: expediente, documento y cédula agregada", async () => {
   const sim = pjnSimulado();
   const usar = await mcp(sim);
   const e = await usar("leer_expediente", { camara: "COM", numero: 1234, anio: 2025, desde: "2026-12-28" });
@@ -165,10 +167,8 @@ test("herramientas: expediente, documento y cédula con confirmación", async ()
   assert.equal(e.json.otros_con_el_mismo_numero[0].idExpediente, 100);
   assert.match((await usar("leer_documento", { documento_id: "despacho:a+b/c=" })).texto, /Hola PJN/);
   assert.equal(sim.pedidos.at(-1).url.searchParams.get("id"), "a+b/c=");
-  const antes = sim.pedidos.length;
-  const ced = await usar("leer_documento", { documento_id: "cedula:zz" });
-  assert.ok(ced.error && /ok/.test(ced.texto));
-  assert.equal(sim.pedidos.length, antes, "no pide la cédula al PJN sin confirmación");
+  assert.match((await usar("leer_documento", { documento_id: "cedula:zz" })).texto, /Hola PJN/);
+  assert.ok((await usar("leer_documento", { documento_id: "otro:zz" })).error);
 });
 
 test("novedades: junta las dos fuentes y avisa si una falla", async () => {
@@ -181,4 +181,169 @@ test("novedades: junta las dos fuentes y avisa si una falla", async () => {
   const f = await (await mcp(pjnSimulado(), { eventos: new Error("caído") }))("novedades", { desde: "2026-12-27" });
   assert.equal(f.json.total, 2);
   assert.match(f.json.avisos[0], /caído/);
+});
+
+// ---------- Dejar nota ----------
+
+const MARTES = Date.parse("2026-12-29T15:00:00Z");
+const HOY = new Date(MARTES).toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" });
+const HOY_AR = HOY.split("-").reverse().join("/");
+
+/** PJN simulado con el filtro "Dejar nota". `fallar`: la confirmación no deja la nota. */
+function pjnConNotas({ fallar = false, rechazar = null } = {}) {
+  const causas = [["CIV 000010/2020", "UNO"], ["COM 000020/2021", "DOS"], ["CCF 000030/2022", "TRES"]];
+  const notas = new Map(); // eid → cantidad
+  const confirmadas = [];
+  let elegida = null;
+  const ids = { 10: 0, 20: 1, 30: 2 };
+  const popup = `<form id="t:p:dejarNotaForm" action="/scw/consultaListaRelacionados.seam">¿Confirma dejar nota en el expediente seleccionado?<input type="submit" id="t:p:dejarNotaForm:botonAceptar" name="t:p:dejarNotaForm:botonAceptar" value="Confirmar">${VS("n1")}</form>`;
+  const lista = (filtro) => `<form id="f" action="/scw/consultaListaRelacionados.seam"><input type="submit" id="f:consultaFiltroSearchDejarNota" name="f:filtro" value="${filtro ? "Quitar filtro dejar nota" : "Dejar nota"}">${VS("n1")}</form>${popup}
+    <form id="t:tablaConsultaForm" action="/scw/consultaListaRelacionados.seam"><table id="t:x:dataTable">${causas
+      .map(([e, c], i) => `<tr><td>${e}</td><td>J</td><td>${c}</td><td>EN LETRA</td><td>${HOY_AR}</td><td></td><td></td>${filtro ? `<td><span>Dejar nota:</span><a id="t:x:${i}:lapiz" href="#">x</a></td>` : ""}</tr>`)
+      .join("")}</table>${VS("n1")}</form>`;
+  const f = async (url, o) => {
+    const u = new URL(url);
+    const b = o.body ? new URLSearchParams(String(o.body)) : null;
+    if (u.pathname.endsWith("consultaNovedad.seam")) return new Response(null, { status: 302, headers: { location: `/scw/expediente.seam?cid=${u.searchParams.get("eid")}` } });
+    if (u.pathname.endsWith("expediente.seam")) {
+      const n = notas.get(u.searchParams.get("cid"));
+      return new Response(paginaCausa.replace("</form>", `<table id="expediente:notas-table"><tr><th>FECHA</th></tr>
+        <tr><td>${HOY_AR}</td><td>OTRA PERSONA</td><td>08:00 Hs, - 27999999999</td></tr>${n ? `<tr><td>${HOY_AR}</td><td>YO</td><td>10:30 Hs, - 20111111112</td></tr>` : ""}</table></form>`));
+    }
+    if (o.method === "GET") return new Response(lista(false));
+    const src = b.get("javax.faces.source");
+    if (!src) return new Response(lista(b.has("f:filtro")));
+    if (src.endsWith(":lapiz")) {
+      elegida = Number(src.split(":")[2]);
+      if (rechazar === "elegir") return new Response(parcial('<div class="alert alert-danger">Día inhábil</div>', "n2"));
+      return new Response(parcial(popup, "n2"));
+    }
+    assert.equal(src, "t:p:dejarNotaForm:botonAceptar");
+    assert.equal(b.get("javax.faces.ViewState"), "n2");
+    if (rechazar === "confirmar") return new Response(parcial('<span class="rf-msgs-err">Día inhábil</span>', "n3"));
+    confirmadas.push(causas[elegida][1]);
+    if (!fallar) notas.set(Object.keys(ids).find((k) => ids[k] === elegida), 1);
+    return new Response(parcial("<p>listo</p>", "n3"));
+  };
+  const pjn = { usuario: "20111111112", buscarExpediente: async ({ camara, numero, anio }) => [{ id: numero, numeracion: `${camara} ${numero}/${anio}` }] };
+  return { f, confirmadas, pjn };
+}
+
+async function listaDe(sim) {
+  const consultas = cliente(sim);
+  const { causas } = await consultas.causasParaNota();
+  const id = crearListaNotas(causas.map((c, i) => ({ ...c, idCamara: i + 1 })));
+  return { id, consultas, causas };
+}
+
+test("nota: listar no deja ninguna y se deja solo en las marcadas", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MARTES });
+  const sim = pjnConNotas();
+  const { id, consultas, causas } = await listaDe(sim);
+  assert.equal(causas.length, 3);
+  assert.deepEqual(sim.confirmadas, []);
+  assert.equal(iniciarNotas(id, [], { pjn: sim.pjn, consultas }).status, 400);
+  assert.equal(iniciarNotas(id, [7], { pjn: sim.pjn, consultas }).status, 400);
+  assert.ok(iniciarNotas(id, [2, 0], { pjn: sim.pjn, consultas }).ok);
+  assert.equal(iniciarNotas(id, [1], { pjn: sim.pjn, consultas }).status, 409, "un solo uso");
+  await listaNotas(id).trabajo;
+  assert.deepEqual(sim.confirmadas, ["TRES", "UNO"]);
+  assert.deepEqual(resultadoNotas(id).marcadas.map((c) => [c.resultado, c.hora]), [["dejada", "10:30"], ["dejada", "10:30"]]);
+  // Otra lista el mismo día: no repite la nota.
+  const otra = await listaDe(sim);
+  iniciarNotas(otra.id, [0], { pjn: sim.pjn, consultas: otra.consultas });
+  await listaNotas(otra.id).trabajo;
+  assert.equal(resultadoNotas(otra.id).marcadas[0].resultado, "ya_tenia");
+  assert.equal(sim.confirmadas.length, 2);
+});
+
+test("nota: si no se puede comprobar, no insiste y frena el resto", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MARTES });
+  const sim = pjnConNotas({ fallar: true });
+  const { id, consultas } = await listaDe(sim);
+  iniciarNotas(id, [0, 1], { pjn: sim.pjn, consultas });
+  await listaNotas(id).trabajo;
+  assert.deepEqual(resultadoNotas(id).marcadas.map((c) => c.resultado), ["sin_confirmar", "no_intentada"]);
+  assert.equal(sim.confirmadas.length, 1);
+});
+
+test("nota: la página escapa los textos del expediente y no marca nada de antemano", () => {
+  const html = paginaNotas({ estado: "pendiente", causas: [{ expediente: "CIV 1/2020", caratula: '<script>x()</script>"', movimientos: [{ tipo: "<img>", detalle: "&" }] }] }, "n");
+  assert.ok(!html.includes("<script>x()") && !html.includes("<img>") && !/checked>/.test(html));
+});
+
+test("nota: Claude no tiene ninguna herramienta que la deje", async () => {
+  const server = buildServer({}, { baseUrl: "https://x", portal: {}, consultas: {} });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const c = new Client({ name: "t", version: "1" });
+  await Promise.all([server.connect(a), c.connect(b)]);
+  const nombres = (await c.listTools()).tools.map((t) => t.name).filter((n) => /nota/.test(n));
+  assert.deepEqual(nombres.sort(), ["estado_notas", "preparar_notas"]);
+});
+
+const sePuede = (d, extra = "") => motivoSinNota(Date.parse(`${d}T15:00:00Z`), extra) === null;
+
+test("nota: solo martes y viernes, con la fecha de Buenos Aires", async (t) => {
+  const dias = ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02", "2027-01-03"];
+  assert.deepEqual(dias.map((d) => sePuede(d)), [false, true, false, false, false, false, false]);
+  assert.equal(motivoSinNota(Date.parse("2026-12-30T02:00:00Z"), ""), null, "martes 23 h en Buenos Aires");
+  assert.match(motivoSinNota(Date.parse("2026-12-29T02:00:00Z"), ""), /martes y viernes/, "lunes 23 h en Buenos Aires");
+
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-28T15:00:00Z") });
+  const sim = pjnConNotas();
+  const { id, consultas } = await listaDe(sim);
+  const r = iniciarNotas(id, [0], { pjn: sim.pjn, consultas });
+  assert.equal(r.status, 409);
+  assert.match(r.error, /martes y viernes/);
+  assert.deepEqual(sim.confirmadas, []);
+
+  const server = buildServer({}, { baseUrl: "https://x", portal: {}, consultas: {} });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const c = new Client({ name: "t", version: "1" });
+  await Promise.all([server.connect(a), c.connect(b)]);
+  const lista = await c.callTool({ name: "preparar_notas", arguments: {} });
+  assert.match(lista.content[0].text, /martes y viernes/);
+});
+
+test("nota: ni feriados ni inhábiles judiciales", () => {
+  assert.deepEqual([2026, 2027, 2028].map(pascua), ["2026-04-05", "2027-03-28", "2028-04-16"]);
+  // Todos martes o viernes: Año Nuevo, feria de enero, Carnaval, Viernes Santo, Malvinas, 25/5, 9/7, 16/11.
+  for (const d of ["2027-01-01", "2027-01-05", "2027-01-29", "2027-02-09", "2027-03-26", "2027-04-02", "2027-05-25", "2027-07-09", "2027-11-16"]) assert.ok(!sePuede(d), d);
+  for (const d of ["2027-02-02", "2027-02-12", "2027-03-30", "2027-06-18", "2027-08-03", "2027-12-07"]) assert.ok(sePuede(d), d);
+  // Feria de invierno y asuetos: se bloquean cuando están cargados.
+  const feria = "2027-12-24, 2027-07-19/2027-07-30";
+  assert.ok(sePuede("2027-07-13") && sePuede("2027-07-13", feria) && !sePuede("2027-07-20", feria) && !sePuede("2027-07-30", feria));
+  assert.ok(!sePuede("2027-12-24", feria) && sePuede("2027-12-24"));
+  assert.throws(() => motivoSinNota(Date.parse("2026-12-28T15:00:00Z"), "24/12/2027"), /DIAS_INHABILES/);
+  assert.equal(diaBsAs(Date.parse("2026-12-29T02:00:00Z")), "2026-12-28");
+});
+
+test("nota: si no se puede, pasa al martes o viernes hábil siguiente", () => {
+  const aviso = (d, extra = "") => motivoSinNota(Date.parse(`${d}T15:00:00Z`), extra);
+  assert.match(aviso("2026-12-28"), /martes 29\/12\/2026/);
+  assert.match(aviso("2027-01-01"), /martes 02\/02\/2027/, "Año Nuevo cae en la feria de enero");
+  assert.match(aviso("2027-02-09"), /viernes 12\/02\/2027/, "Carnaval");
+  assert.match(aviso("2027-03-26"), /martes 30\/03\/2027/, "Viernes Santo");
+  assert.match(aviso("2027-12-24", "2027-12-24"), /martes 28\/12\/2027/);
+});
+
+test("nota: si el PJN no la ofrece o la rechaza, no se deja y se informa", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MARTES });
+  for (const rechazar of ["elegir", "confirmar"]) {
+    const sim = pjnConNotas({ rechazar });
+    const { id, consultas } = await listaDe(sim);
+    iniciarNotas(id, [0, 1], { pjn: sim.pjn, consultas });
+    await listaNotas(id).trabajo;
+    const [primera, segunda] = resultadoNotas(id).marcadas;
+    assert.deepEqual([primera.resultado, segunda.resultado], ["rechazada", "no_intentada"]);
+    assert.match(primera.motivo, /Día inhábil/);
+    assert.deepEqual(sim.confirmadas, []);
+  }
+  // Estaba en la lista, pero al momento de dejarla el PJN ya no la ofrece.
+  const sim = pjnConNotas();
+  const id = crearListaNotas([{ expediente: "CIV 000099/2020", caratula: "OTRA", idCamara: 1 }]);
+  iniciarNotas(id, [0], { pjn: sim.pjn, consultas: cliente(sim) });
+  await listaNotas(id).trabajo;
+  assert.equal(resultadoNotas(id).marcadas[0].resultado, "no_habilitada");
+  assert.deepEqual(sim.confirmadas, []);
 });
