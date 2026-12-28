@@ -6,7 +6,7 @@
 
 import crypto from "node:crypto";
 import { z } from "zod";
-import { CAMARAS, partesExpediente } from "./consultas.js";
+import { CAMARAS } from "./consultas.js";
 import { diaBsAs, motivoSinNota } from "./dias.js";
 import { idDeCausa } from "./lectura.js";
 
@@ -118,8 +118,7 @@ export function registrarNotas(server, { pjn, consultas, baseUrl, ok, wrap }) {
       const hoy = diaBsAs(Date.now());
       let detalladas = 0;
       for (const c of causas) {
-        const p = partesExpediente(c.expediente);
-        c.idCamara = CAMARAS[p.camara];
+        c.idCamara = CAMARAS[c.expediente.slice(0, 3)];
         if (!c.ultima_actuacion || c.ultima_actuacion < desde || detalladas >= MAX_DETALLE) continue;
         detalladas++;
         try {
