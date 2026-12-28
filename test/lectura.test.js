@@ -129,6 +129,7 @@ test("fechas y números de expediente", () => {
   assert.equal(fechaIso(""), null);
   assert.deepEqual(partesExpediente("CCC 017979/2025/TO01/3"), { camara: "CCC", numero: 17979, anio: 2025, sub: "TO01/3" });
   assert.deepEqual(partesExpediente("CSJ 004321/2014-00"), { camara: "CSJ", numero: 4321, anio: 2014, sub: null });
+  assert.equal(claveCausa("CSJ 004321/2014/1-00"), "CSJ 4321/2014/1");
   assert.equal(claveCausa("CCC 017979/2025/TO01/3"), claveCausa("CCC 17979/2025/TO1/3"));
 });
 

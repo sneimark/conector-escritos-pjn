@@ -43,9 +43,9 @@ export function fechaIso(s) {
   return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : null;
 }
 
-/** "CCC 017979/2025/TO01/3" → { camara, numero, anio, sub }. La Corte agrega "-00" al principal. */
+/** "CCC 017979/2025/TO01/3" → { camara, numero, anio, sub }. La Corte agrega "-00" al final. */
 export function partesExpediente(s) {
-  const m = /^([A-Z]{3})\s+0*(\d+)\/(\d{4})(?:-0+)?(?:\/(.+))?$/.exec(limpio(s));
+  const m = /^([A-Z]{3})\s+0*(\d+)\/(\d{4})(?:\/(.+))?$/.exec(limpio(s).replace(/-0+$/, ""));
   return m ? { camara: m[1], numero: Number(m[2]), anio: Number(m[3]), sub: m[4] || null } : null;
 }
 
