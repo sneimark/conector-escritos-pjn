@@ -54,9 +54,12 @@ opcional `DIAS_INHABILES`, por ejemplo `2027-12-24,2027-07-19/2027-07-30`. Mient
 estén cargados, el freno es el propio PJN: el conector solo deja nota donde el PJN la ofrece en ese momento.
 
 1. `preparar_notas` trae las causas que el PJN habilita en ese momento, con sus últimos movimientos.
+   La página dice cuáles ya tienen nota tuya de hoy (se pueden ocultar), cuáles no y cuáles no se pudieron
+   verificar. La verificación sigue unos minutos mientras mirás la lista.
 2. Abrís el enlace, marcás las causas y confirmás. Ninguna viene marcada. Sirve una vez y solo ese día.
-3. El conector deja la nota de a una causa y comprueba en el expediente que haya quedado. Si algo no
-   sale como se espera, frena y no reintenta.
+3. El conector deja la nota de a una causa y comprueba en el expediente que haya quedado. Si falla
+   antes de confirmar, no queda nota y sigue con la próxima. Si el PJN la rechaza o no se puede comprobar,
+   frena. La confirmación nunca se envía dos veces.
 
 Claude no tiene ninguna herramienta para dejar nota por su cuenta.
 

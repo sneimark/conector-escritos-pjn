@@ -429,7 +429,9 @@ export function buildServer(pjn, { baseUrl = null, portal, consultas } = {}) {
         estado(consultas.probar()),
         estado(portal.request("GET", "/eventos/", { query: { page: 0, pageSize: 20, categoria: "judicial" } })),
       ]);
-      return ok({ conectado: true, usuario: pjn.usuario, lectura_consultas, lectura_entradas, ...info, mensaje: info?.mensaje?.texto });
+      // Ingresar y ver la lista no garantiza que se puedan abrir las causas.
+      const causas = consultas.ultimaFalla ? { ultima_causa_abierta: `falla: ${consultas.ultimaFalla}` } : {};
+      return ok({ conectado: true, usuario: pjn.usuario, lectura_consultas, ...causas, lectura_entradas, ...info, mensaje: info?.mensaje?.texto });
     }),
   );
 

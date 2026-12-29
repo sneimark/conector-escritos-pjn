@@ -16,7 +16,7 @@ import { motivoSinNota } from "./dias.js";
 import { PjnClient, PORTAL } from "./pjn.js";
 import { ConsultasClient } from "./consultas.js";
 import { buildServer } from "./tools.js";
-import { iniciarNotas, listaNotas, paginaNotas, resultadoNotas } from "./notas.js";
+import { iniciarNotas, listaNotas, paginaNotas, resultadoNotas, verificacionNotas } from "./notas.js";
 import { guardarArchivo, paginaSubida, estadoSubida } from "./uploads.js";
 
 motivoSinNota(); // avisa al arrancar si DIAS_INHABILES está mal escrita
@@ -74,7 +74,7 @@ if (process.argv.includes("--stdio")) {
       .set("X-Frame-Options", "DENY")
       .set("Content-Security-Policy", `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`)
       .type("html")
-      .send(paginaNotas(l, nonce));
+      .send(paginaNotas(l, nonce, verificacionNotas(req.params.id)));
   });
   app.post("/notas/:id", express.json({ limit: "50kb" }), (req, res) => {
     const r = iniciarNotas(req.params.id, req.body?.marcadas, { pjn, consultas });
