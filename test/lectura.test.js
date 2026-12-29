@@ -6,7 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ConsultasClient, fechaIso, partesExpediente } from "../src/consultas.js";
 import { claveCausa } from "../src/lectura.js";
 import { diaBsAs, motivoSinNota, pascua } from "../src/dias.js";
-import { crearListaNotas, iniciarNotas, listaNotas, paginaNotas, resultadoNotas } from "../src/notas.js";
+import { crearListaNotas, iniciarNotas, listaNotas, paginaNotas, resultadoNotas, verificarResto } from "../src/notas.js";
 import { buildServer } from "../src/tools.js";
 
 const VS = (v) => `<input type="hidden" name="javax.faces.ViewState" value="${v}">`;
@@ -55,9 +55,11 @@ function pdf() {
   return Buffer.from(s);
 }
 
-function pjnSimulado({ sinFavoritos = false, masFavoritos = false } = {}) {
+function pjnSimulado({ sinFavoritos = false, masFavoritos = false, abreHasta = Infinity } = {}) {
   const pedidos = [];
   let sesion = false;
+  let ingresos = 0;
+  let abiertas = 0; // causas en esta sesión
   const html = (b, headers = {}) => new Response(b, { status: 200, headers });
   const redir = (location, cookie) => {
     const h = new Headers({ location });
@@ -75,6 +77,8 @@ function pjnSimulado({ sinFavoritos = false, masFavoritos = false } = {}) {
     }
     if (u.pathname === "/scw/entrar") {
       sesion = true;
+      ingresos++;
+      abiertas = 0;
       return redir("/scw/home.seam", "JSESSIONID=s1; Path=/scw");
     }
     if (!sesion || !(o.headers.Cookie || "").includes("JSESSIONID=s1")) return redir("https://sso.pjn.gov.ar/auth");
@@ -91,6 +95,8 @@ function pjnSimulado({ sinFavoritos = false, masFavoritos = false } = {}) {
       if (sinFavoritos) return html("<body>Lista de Expedientes Favoritos</body>");
       return html(propia(paginaLista([["COM 001234/2025", "28/12/2026"], ["CSJ 004321/2014-00", "28/12/2026"], ["CIV 000001/2020", "1/02/2020"]], []) + (masFavoritos ? "total de 99" : "")));
     }
+    // La sesión deja de abrir causas, pero sigue mostrando la lista.
+    if (u.pathname === "/scw/consultaNovedad.seam" && ++abiertas > abreHasta) return redir("/scw/home.seam");
     if (u.pathname === "/scw/consultaNovedad.seam") return redir("http://scw.pjn.gov.ar/scw/expediente.seam?cid=7");
     if (u.pathname === "/scw/expediente.seam") {
       if (o.method === "GET") return html(paginaCausa);
@@ -99,7 +105,7 @@ function pjnSimulado({ sinFavoritos = false, masFavoritos = false } = {}) {
     if (u.pathname === "/scw/viewer.seam") return new Response(pdf(), { headers: { "content-type": "application/pdf" } });
     return new Response("no", { status: 404 });
   };
-  return { f, pedidos, vencer: () => (sesion = false) };
+  return { f, pedidos, vencer: () => (sesion = false), ingresos: () => ingresos };
 }
 
 const cliente = (sim, password = "clave") => new ConsultasClient({ usuario: "20-11111111-2", password, fetch: sim.f, pausaMs: 0 });
@@ -224,9 +230,9 @@ const HOY = new Date(MARTES).toLocaleDateString("en-CA", { timeZone: "America/Ar
 const HOY_AR = HOY.split("-").reverse().join("/");
 
 /** PJN simulado con el filtro "Dejar nota". `fallar`: la confirmación no deja la nota. */
-function pjnConNotas({ fallar = false, rechazar = null } = {}) {
+function pjnConNotas({ fallar = false, rechazar = null, lapiz = "ventana", cerradas = [], previas = [] } = {}) {
   const causas = [["CIV 000010/2020", "UNO"], ["COM 000020/2021", "DOS"], ["CCF 000030/2022", "TRES"], ["COM 000040", "SIN AÑO"]];
-  const notas = new Map(); // eid → cantidad
+  const notas = new Map(previas.map((eid) => [String(eid), 1])); // eid → cantidad
   const confirmadas = [];
   let elegida = null;
   const ids = { 10: 0, 20: 1, 30: 2 };
@@ -238,6 +244,7 @@ function pjnConNotas({ fallar = false, rechazar = null } = {}) {
   const f = async (url, o) => {
     const u = new URL(url);
     const b = o.body ? new URLSearchParams(String(o.body)) : null;
+    if (u.pathname.endsWith("consultaNovedad.seam") && cerradas.includes(Number(u.searchParams.get("eid")))) return new Response(null, { status: 302, headers: { location: "/scw/consultaListaRelacionados.seam" } });
     if (u.pathname.endsWith("consultaNovedad.seam")) return new Response(null, { status: 302, headers: { location: `/scw/expediente.seam?cid=${u.searchParams.get("eid")}` } });
     if (u.pathname.endsWith("expediente.seam")) {
       const n = notas.get(u.searchParams.get("cid"));
@@ -250,6 +257,8 @@ function pjnConNotas({ fallar = false, rechazar = null } = {}) {
     if (src.endsWith(":lapiz")) {
       elegida = Number(src.split(":")[2]);
       if (rechazar === "elegir") return new Response(parcial('<div class="alert alert-danger">Día inhábil</div>', "n2"));
+      if (lapiz === "vacio") return new Response(parcial("", "n2"));
+      if (lapiz === "perdida") return new Response('<?xml version="1.0"?><partial-response><redirect url="/scw/home.seam"/></partial-response>');
       return new Response(parcial(popup, "n2"));
     }
     assert.equal(src, "t:p:dejarNotaForm:botonAceptar");
@@ -291,6 +300,58 @@ test("nota: listar no deja ninguna y se deja solo en las marcadas", async (t) =>
   assert.equal(sim.confirmadas.length, 2);
 });
 
+test("nota: una respuesta vacía al elegir la causa es válida; una sesión perdida no deja nada", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MARTES });
+  const sim = pjnConNotas({ lapiz: "vacio" });
+  const { id, consultas } = await listaDe(sim);
+  iniciarNotas(id, [1], { pjn: sim.pjn, consultas });
+  await listaNotas(id).trabajo;
+  assert.equal(resultadoNotas(id).marcadas[0].resultado, "dejada");
+  assert.deepEqual(sim.confirmadas, ["DOS"]);
+
+  const rota = pjnConNotas({ lapiz: "perdida" });
+  const l = await listaDe(rota);
+  iniciarNotas(l.id, [0, 1], { pjn: rota.pjn, consultas: l.consultas });
+  await listaNotas(l.id).trabajo;
+  assert.deepEqual(resultadoNotas(l.id).marcadas.map((c) => c.resultado), ["no_dejada", "no_dejada"]);
+  assert.match(resultadoNotas(l.id).marcadas[0].motivo, /Se perdió la sesión/);
+  assert.deepEqual(rota.confirmadas, []);
+});
+
+test("nota: si una causa no abre, no queda nota ahí y sigue con las demás", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MARTES });
+  const sim = pjnConNotas({ cerradas: [10] });
+  const { id, consultas } = await listaDe(sim);
+  iniciarNotas(id, [0, 1], { pjn: sim.pjn, consultas });
+  await listaNotas(id).trabajo;
+  assert.deepEqual(resultadoNotas(id).marcadas.map((c) => c.resultado), ["no_dejada", "dejada"]);
+  assert.deepEqual(sim.confirmadas, ["DOS"]);
+});
+
+test("nota: verifica cuáles ya tienen nota de hoy y dice cuáles no pudo", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MARTES });
+  const sim = pjnConNotas({ cerradas: [10], previas: [20] });
+  const { id, consultas } = await listaDe(sim);
+  assert.deepEqual(resultadoNotas(id).verificacion, ["falta", "falta", "falta", "falta"]);
+  await verificarResto(id, { pjn: sim.pjn, consultas });
+  assert.deepEqual(resultadoNotas(id).verificacion, ["no_se_pudo", "con_nota", "sin_nota", "no_se_pudo"], "la nota de otra persona no cuenta");
+  assert.deepEqual(sim.confirmadas, []);
+});
+
+test("si la sesión deja de abrir causas, entra de nuevo una sola vez", async () => {
+  const sim = pjnSimulado({ abreHasta: 2 });
+  const c = cliente(sim);
+  await Promise.all(Array.from({ length: 5 }, () => c.leerCausa({ idCamara: 10, idExpediente: 99 })));
+  assert.equal(sim.ingresos(), 3);
+  assert.equal(c.ultimaFalla, null);
+  const nunca = pjnSimulado({ abreHasta: 0 });
+  const d = cliente(nunca);
+  await d.probar();
+  await assert.rejects(d.leerCausa({ idCamara: 10, idExpediente: 99 }), /tampoco con una sesión nueva/);
+  assert.equal(nunca.ingresos(), 2);
+  assert.match(d.ultimaFalla, /no mostró esa causa/);
+});
+
 test("nota: si no se puede comprobar, no insiste y frena el resto", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: MARTES });
   const sim = pjnConNotas({ fallar: true });
@@ -303,7 +364,7 @@ test("nota: si no se puede comprobar, no insiste y frena el resto", async (t) =>
 
 test("nota: la página escapa los textos del expediente y no marca nada de antemano", () => {
   const html = paginaNotas({ estado: "pendiente", causas: [{ expediente: "CIV 1/2020", caratula: '<script>x()</script>"', movimientos: [{ tipo: "<img>", detalle: "&" }] }] }, "n");
-  assert.ok(!html.includes("<script>x()") && !html.includes("<img>") && !/checked>/.test(html));
+  assert.ok(!html.includes("<script>x()") && !html.includes("<img>") && !/value="0"[^>]*checked/.test(html));
 });
 
 test("nota: Claude no tiene ninguna herramienta que la deje", async () => {

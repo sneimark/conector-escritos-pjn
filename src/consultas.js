@@ -57,6 +57,8 @@ export class ConsultasClient {
     this.pausaMs = pausaMs;
     this.cookies = new Map(); // host → Map(nombre → valor)
     this.cola = Promise.resolve();
+    this.sesionUsada = false; // ya se leyó algo con la sesión actual
+    this.ultimaFalla = null; // por qué no se pudo abrir la última causa
   }
 
   // ---------- Transporte ----------
@@ -65,17 +67,24 @@ export class ConsultasClient {
   // operaciones a la vez se pisarían, así que van de a una. Si la sesión venció
   // a mitad de camino, se repite una vez desde cero.
   #enOrden(fn, { repetir = true } = {}) {
-    const turno = this.cola.then(async () => {
-      try {
-        return await fn();
-      } catch (err) {
-        if (!repetir || !err?.sesionPerdida) throw err;
-        this.cookies.clear();
-        return fn();
-      }
-    });
+    const turno = this.cola.then(() => (repetir ? this.#conSesion(fn) : fn()));
     this.cola = turno.catch(() => {});
     return turno;
+  }
+
+  /** Ejecuta una lectura; si la sesión no sirve, la repite una vez con una nueva. */
+  async #conSesion(fn) {
+    let r;
+    try {
+      r = await fn();
+    } catch (err) {
+      if (!err?.sesionPerdida) throw err;
+      this.cookies.clear();
+      this.sesionUsada = false;
+      r = await fn();
+    }
+    this.sesionUsada = true;
+    return r;
   }
 
   #guardarCookies(host, res) {
@@ -181,10 +190,16 @@ export class ConsultasClient {
       .first();
     const id = enlace.attr("id");
     if (!id) return null;
-    return this.#ajax(estado, id, { conversationPropagation: "join" });
+    const pagina = await this.#ajax(estado, id, { conversationPropagation: "join" });
+    if (pagina.vacia) throw sesionPerdida("no devolvió la página pedida de la lista");
+    return pagina;
   }
 
-  /** Acciona un control RichFaces como lo hace la página y devuelve el fragmento recibido. */
+  /**
+   * Acciona un control RichFaces como lo hace la página y devuelve el fragmento
+   * recibido. `vacia` es true si el PJN procesó el pedido sin cambiar nada en
+   * pantalla, que es una respuesta válida (p. ej. al elegir una causa con el lápiz).
+   */
   async #ajax(estado, id, extra = {}) {
     const campos = this.#campos(estado.$, estado.form);
     campos.set("javax.faces.ViewState", estado.vs);
@@ -201,12 +216,17 @@ export class ConsultasClient {
       "javax.faces.partial.ajax": "true",
     })) campos.set(k, v);
 
-    const { res } = await this.#pedir(this.#destino(estado.form, estado.url), {
+    const { res, ingreso } = await this.#pedir(this.#destino(estado.form, estado.url), {
       method: "POST",
       body: campos,
       headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8", "Faces-Request": "partial/ajax" },
     });
     const xml = cheerio.load(await res.text(), { xmlMode: true });
+    // Tuvo que ingresar de nuevo, o el PJN manda a otra página: el pedido no se procesó.
+    if (ingreso || !xml("partial-response").length) throw sesionPerdida("pidió ingresar de nuevo");
+    if (xml("partial-response > redirect, partial-response > error").length) {
+      throw sesionPerdida(limpio(xml("error-name").text()) || "redirigió a otra página");
+    }
     let html = "";
     let vs = estado.vs;
     xml("update").each((_, u) => {
@@ -214,8 +234,7 @@ export class ConsultasClient {
       if ((xml(u).attr("id") || "").includes("ViewState")) vs = t;
       else html += t;
     });
-    if (!html) throw sesionPerdida();
-    return { ...estado, $pag: cheerio.load(html), vs };
+    return { ...estado, $pag: cheerio.load(html), vs, vacia: !html.trim() };
   }
 
   #estado($, url, form) {
@@ -336,8 +355,15 @@ export class ConsultasClient {
   }
 
   /** Datos y actuaciones de una causa, de la más nueva a la más vieja. */
-  leerCausa(opciones) {
-    return this.#enOrden(() => this.#leerCausa(opciones));
+  async leerCausa(opciones) {
+    try {
+      const causa = await this.#enOrden(() => this.#leerCausa(opciones));
+      this.ultimaFalla = null;
+      return causa;
+    } catch (err) {
+      this.ultimaFalla = err?.message || String(err);
+      throw err;
+    }
   }
 
   async #leerCausa({ idCamara, idExpediente, desde, maxPaginas = 1 }) {
@@ -346,7 +372,14 @@ export class ConsultasClient {
     const { $, url } = await this.#pagina(u);
     const form = $("form").filter((_, f) => $(f).attr("id") === "expediente");
     if (url.pathname !== CAUSA || !form.length) {
-      throw new PjnError("Consultas no mostró esa causa. Puede ser reservada o no estar vinculada a tu usuario.");
+      // Una sesión con uso puede dejar de abrir causas aunque la lista siga andando:
+      // se prueba una vez con una nueva antes de decir que la causa no se puede ver.
+      const err = new PjnError(
+        `Consultas no mostró esa causa, tampoco con una sesión nueva. Puede ser una falla del PJN, o que la causa sea reservada o no esté vinculada a tu usuario. ` +
+          `Respondió ${url.pathname}: "${avisoPjn($) || limpio($("title").text()) || "sin título"}".`,
+      );
+      err.sesionPerdida = this.sesionUsada;
+      throw err;
     }
     const dato = (fin) => limpio($(`[id$=":${fin}"]`).first().text()) || null;
     const numeracion = /\b[A-Z]{3}\s+\d{4,6}\/\d{4}(?:\/[\w\-]+)*/.exec(limpio(form.text()))?.[0] || null;
@@ -404,50 +437,60 @@ export class ConsultasClient {
   /**
    * Deja nota en UNA causa y comprueba en el expediente que haya quedado.
    * Tiene efecto en la causa: solo la llama src/notas.js, con causas que el
-   * abogado marcó. Nunca se reintenta: ante la duda, informa y no insiste.
+   * abogado marcó. Los pasos previos, que no dejan constancia, se repiten una
+   * vez si la sesión no sirve. La confirmación nunca: ante la duda, informa y no
+   * insiste. Si lanza un error, la confirmación no se envió y no quedó nota.
    *
    * @returns {{ resultado: "dejada" | "ya_tenia" | "no_habilitada" | "rechazada" | "sin_confirmar", hora?: string, motivo?: string }}
    */
   dejarNota({ expediente, caratula, idCamara, idExpediente, hoy }) {
     const notaDeHoy = async () => (await this.#leerCausa({ idCamara, idExpediente })).notas_propias.find((n) => n.fecha === hoy);
+    const comprobar = () => this.#conSesion(notaDeHoy).catch(() => null);
+    // Llega hasta la ventana de confirmación, sin confirmar.
+    const elegir = async () => {
+      const previa = await notaDeHoy();
+      if (previa) return { resultado: "ya_tenia", hora: previa.hora };
+
+      let estado = await this.#listaParaNota();
+      let fila;
+      for (let n = 1; estado; ) {
+        const iguales = leerLista(estado.$pag).filter((c) => c.expediente === expediente && c.caratula === caratula);
+        if (iguales.length > 1) throw new PjnError("Hay dos filas iguales en la lista; dejá esta nota desde el portal.");
+        fila = iguales[0];
+        if (fila) break;
+        estado = await this.#irAPagina(estado, ++n, ".pagination");
+      }
+      if (!fila?.control_nota) return { resultado: "no_habilitada" };
+
+      // El lápiz elige la causa y abre la ventana de confirmación.
+      // La ventana ya viene en la página: el PJN puede responder sin contenido.
+      const elegida = await this.#ajax(estado, fila.control_nota);
+      const negativa = avisoPjn(elegida.$pag);
+      if (negativa) return { resultado: "rechazada", motivo: negativa };
+      const enFragmento = elegida.$pag('form[id$="dejarNotaForm"]');
+      const $popup = enFragmento.length ? elegida.$pag : estado.$;
+      const popup = $popup('form[id$="dejarNotaForm"]');
+      const confirmar = popup.find('[id$=":botonAceptar"]').attr("id");
+      if (!confirmar || !/confirma dejar nota/i.test(limpio(popup.text()))) throw cambio($popup, 'la confirmación de "Dejar nota"');
+      return { ventana: { ...elegida, $: $popup, form: popup }, confirmar };
+    };
     return this.#enOrden(
       async () => {
-        const previa = await notaDeHoy();
-        if (previa) return { resultado: "ya_tenia", hora: previa.hora };
-
-        let estado = await this.#listaParaNota();
-        let fila;
-        for (let n = 1; estado; ) {
-          const iguales = leerLista(estado.$pag).filter((c) => c.expediente === expediente && c.caratula === caratula);
-          if (iguales.length > 1) throw new PjnError("Hay dos filas iguales en la lista; dejá esta nota desde el portal.");
-          fila = iguales[0];
-          if (fila) break;
-          estado = await this.#irAPagina(estado, ++n, ".pagination");
-        }
-        if (!fila?.control_nota) return { resultado: "no_habilitada" };
-
-        // El lápiz elige la causa y abre la ventana de confirmación.
-        const elegida = await this.#ajax(estado, fila.control_nota);
-        const negativa = avisoPjn(elegida.$pag);
-        if (negativa) return { resultado: "rechazada", motivo: negativa };
-        const enFragmento = elegida.$pag('form[id$="dejarNotaForm"]');
-        const $popup = enFragmento.length ? elegida.$pag : estado.$;
-        const popup = $popup('form[id$="dejarNotaForm"]');
-        const confirmar = popup.find('[id$=":botonAceptar"]').attr("id");
-        if (!confirmar || !/confirma dejar nota/i.test(limpio(popup.text()))) throw cambio($popup, 'la confirmación de "Dejar nota"');
+        const { ventana, confirmar, ...final } = await this.#conSesion(elegir);
+        if (!ventana) return final;
 
         let error;
         let aviso;
         try {
-          const r = await this.#ajax({ ...elegida, $: $popup, form: popup }, confirmar);
+          const r = await this.#ajax(ventana, confirmar);
           aviso = avisoPjn(r.$pag);
         } catch (err) {
           error = err; // pudo haberse registrado igual: lo dice el expediente
         }
-        let nota = await notaDeHoy().catch(() => null);
+        let nota = await comprobar();
         if (!nota) {
           await new Promise((r) => setTimeout(r, this.pausaMs * 10));
-          nota = await notaDeHoy().catch(() => null);
+          nota = await comprobar();
         }
         if (nota) return { resultado: "dejada", hora: nota.hora };
         if (aviso) return { resultado: "rechazada", motivo: aviso };
@@ -467,8 +510,8 @@ export class ConsultasClient {
   }
 }
 
-function sesionPerdida() {
-  const e = new PjnError("Se perdió la sesión con Consultas del PJN. Probá de nuevo.");
+function sesionPerdida(detalle) {
+  const e = new PjnError(`Se perdió la sesión con Consultas del PJN (${detalle}). Probá de nuevo.`);
   e.sesionPerdida = true;
   return e;
 }
